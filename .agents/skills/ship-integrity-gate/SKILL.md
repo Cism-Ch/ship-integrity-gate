@@ -75,3 +75,7 @@ For `.shipgate.json` schema, glob rules, and CI integration snippets, read
    ```bash
    python .agents/skills/ship-integrity-gate/scripts/test_ship_integrity_gate.py -v
    ```
+
+## Author
+
+Created by **Ismael Chonfoungo Coulibaly** — Licensed under the MIT License.
