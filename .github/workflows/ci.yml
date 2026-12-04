@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run offline unit test suite
+        run: python .agents/skills/ship-integrity-gate/scripts/test_ship_integrity_gate.py -v
+
+  dogfood:
+    name: Dogfood Ship Integrity Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Ship Integrity Gate on this repository
+        run: |
+          python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py \
+            --skip-cve --strict --format github
+
+      - name: Publish Gate Summary
+        if: always()
+        run: |
+          python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py \
+            --skip-cve --format markdown >> "$GITHUB_STEP_SUMMARY"
