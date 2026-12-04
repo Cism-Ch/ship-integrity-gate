@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ship-integrity-gate"
+version = "2.0.0"
+description = "Zero-dependency pre-release security and performance gate (Agent Skill + CLI)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+  { name = "Ismael Chonfoungo Coulibaly", email = "coulibaly.ismael.ch.0@gmail.com" },
+]
+keywords = ["security", "cve", "osv", "secrets", "sarif", "nextjs", "prisma", "supabase", "agent-skill"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+  "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.scripts]
+ship-integrity-gate = "ship_integrity_gate:main"
+
+[tool.setuptools]
+include-package-data = false
+package-dir = { "" = ".agents/skills/ship-integrity-gate/scripts" }
+py-modules = [
+  "ship_integrity_gate",
+  "gate_config",
+  "gate_checks",
+  "gate_checks_fullstack",
+  "gate_osv",
+  "gate_baseline",
+  "gate_formatters",
+  "gate_scaffold",
+]
+
+[tool.pyright]
+pythonVersion = "3.10"
+extraPaths = [".agents/skills/ship-integrity-gate/scripts"]
+include = [".agents/skills/ship-integrity-gate/scripts"]

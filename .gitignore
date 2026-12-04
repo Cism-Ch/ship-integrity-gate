@@ -22,6 +22,9 @@ htmlcov/
 !.env.sample
 !.env.template
 
+# Local auxiliary agent skills (not part of this repository)
+.agents/skills/response-integrity-auditor/
+
 # Archives
 *.zip
 

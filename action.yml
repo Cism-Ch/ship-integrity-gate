@@ -1,0 +1,116 @@
+name: "Ship Integrity Gate"
+description: "Zero-dependency pre-release security & performance gate (CVEs, Secrets, Public Assets, N+1, LCP, Server Actions/Webhooks, DB Migrations/RLS, Env Sync)"
+author: "Ismael Chonfoungo Coulibaly"
+
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  working-directory:
+    description: "Target repository root directory (relative to github.workspace)"
+    required: false
+    default: "."
+  base:
+    description: "Git base ref for diff-only PR checks (e.g. origin/main)"
+    required: false
+    default: ""
+  diff-only:
+    description: "Filter Checks 2-8 to changed Git files ('true' or 'false')"
+    required: false
+    default: "false"
+  strict:
+    description: "Fail-closed on any warning ('true' or 'false')"
+    required: false
+    default: "false"
+  skip-cve:
+    description: "Skip dependency CVE audit ('true' or 'false')"
+    required: false
+    default: "false"
+  cve-engine:
+    description: "CVE audit engine: auto, osv, or pm"
+    required: false
+    default: "auto"
+  baseline:
+    description: "Optional path to .shipgate-baseline.json"
+    required: false
+    default: ""
+  config:
+    description: "Optional path to custom .shipgate.json"
+    required: false
+    default: ""
+  format:
+    description: "Primary stdout output format: github, text, markdown, json, or sarif"
+    required: false
+    default: "github"
+  sarif-file:
+    description: "Optional file path to write a SARIF 2.1.0 report (requires permissions: security-events: write if uploaded via codeql-action/upload-sarif)"
+    required: false
+    default: ""
+  step-summary:
+    description: "Append Markdown report to GITHUB_STEP_SUMMARY ('true' or 'false')"
+    required: false
+    default: "true"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run Ship Integrity Gate
+      id: gate
+      shell: bash
+      env:
+        INPUT_WORKDIR: ${{ inputs.working-directory }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_DIFF_ONLY: ${{ inputs.diff-only }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_SKIP_CVE: ${{ inputs.skip-cve }}
+        INPUT_CVE_ENGINE: ${{ inputs.cve-engine }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_STEP_SUMMARY: ${{ inputs.step-summary }}
+      run: |
+        set -euo pipefail
+        PY_BIN="$(command -v python3 2>/dev/null || command -v python 2>/dev/null)"
+        if [ -z "$PY_BIN" ]; then
+          echo "::error title=Ship Integrity Gate::Python 3.10+ is required on the runner."
+          exit 2
+        fi
+
+        GATE_SCRIPT="${{ github.action_path }}/.agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py"
+        TARGET_DIR="${{ github.workspace }}/${INPUT_WORKDIR}"
+
+        COMMON_ARGS=("--cwd" "$TARGET_DIR" "--cve-engine" "$INPUT_CVE_ENGINE")
+        if [ -n "$INPUT_BASE" ]; then
+          COMMON_ARGS+=("--base" "$INPUT_BASE")
+        elif [ "$INPUT_DIFF_ONLY" = "true" ]; then
+          COMMON_ARGS+=("--diff-only")
+        fi
+        if [ "$INPUT_STRICT" = "true" ]; then
+          COMMON_ARGS+=("--strict")
+        fi
+        if [ "$INPUT_SKIP_CVE" = "true" ]; then
+          COMMON_ARGS+=("--skip-cve")
+        fi
+        if [ -n "$INPUT_BASELINE" ]; then
+          COMMON_ARGS+=("--baseline" "$INPUT_BASELINE")
+        fi
+        if [ -n "$INPUT_CONFIG" ]; then
+          COMMON_ARGS+=("--config" "$INPUT_CONFIG")
+        fi
+
+        set +e
+        "$PY_BIN" "$GATE_SCRIPT" "${COMMON_ARGS[@]}" --format "$INPUT_FORMAT"
+        EXIT_CODE=$?
+        set -e
+
+        if [ -n "$INPUT_SARIF_FILE" ]; then
+          "$PY_BIN" "$GATE_SCRIPT" "${COMMON_ARGS[@]}" --skip-cve --format sarif > "$INPUT_SARIF_FILE" || true
+        fi
+
+        if [ "$INPUT_STEP_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          "$PY_BIN" "$GATE_SCRIPT" "${COMMON_ARGS[@]}" --skip-cve --format markdown >> "$GITHUB_STEP_SUMMARY" || true
+        fi
+
+        exit "$EXIT_CODE"

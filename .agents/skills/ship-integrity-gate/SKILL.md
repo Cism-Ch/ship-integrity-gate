@@ -1,77 +1,96 @@
 ---
 name: ship-integrity-gate
 description: >-
-  Run a standalone, RSI-compatible Ship Integrity Gate (production dependency
-  CVEs, secret/tracked .env shield, oversized public/ assets, multi-ORM static
-  DB N+1 loops, and modified UI page LCP review) before commits, PRs, sprint
-  closure, or releases. Use when the user asks for a ship integrity gate,
-  sprint-end gate, pre-commit security and performance check, or
-  CVE/secret/asset/N+1/LCP audit on any repository with or without the RSI
-  protocol installed.
+  Run a standalone, RSI-compatible Ship Integrity Gate v2 (hybrid OSV.dev + CLI
+  production dependency CVEs, redacted secret/staged .env shield with Shannon
+  entropy, oversized public/ assets, stack-based multi-ORM & I/O N+1 guard,
+  static UI page LCP hints, Server Actions & Webhook security, destructive SQL
+  migrations & Supabase RLS shield, and .env.example/env.ts sync) before
+  commits, PRs, sprint closure, or releases. Use when the user asks for a ship
+  integrity gate, sprint-end gate, pre-commit security and performance check,
+  SARIF audit, or CVE/secret/asset/N+1/LCP/RLS/Server-Action audit.
 ---
 
-# Ship Integrity Gate (v1)
+# Ship Integrity Gate (v2.0.0)
 
-Standalone, zero-dependency Python skill isolating pre-release / sprint-end
-security and performance checks without modifying or requiring the RSI protocol
-(`evals/rsi_orchestrator.py`). Ready to be extracted into a dedicated
-**`Ship-Integrity-Gate`** repository.
+Standalone, zero-dependency Python 3.10+ skill running **8 pre-release security
+and performance checks** in parallel without requiring external packages or the
+RSI protocol (`evals/rsi_orchestrator.py`).
 
 ## What It Checks
 
-1. **Dependency CVEs (Blocking)** — Auto-detects `pnpm`, `bun`, `yarn` (v1
-   Classic & v2+ Berry), or `npm` from lockfiles and audits production
-   `high`/`critical` advisories. **Always runs full-repo** (never skipped by
-   `--diff-only`).
-2. **Secret & Tracked `.env` Shield (Blocking)** — Detects tracked `.env*`
-   files in Git (excluding `.env.example`/`.sample`/`.template`) and exposed
-   keys/credentials (`PEM`, `sk-...`, `AKIA...`, `ghp_...`, `xox...`, DB URIs
-   with passwords, `NEXT_PUBLIC_*SECRET*`). Never bypassable via inline comments.
+1. **Dependency CVEs (Blocking)** — Hybrid **OSV.dev** batch API (Node, Python,
+   Rust, Go without external binaries) + prod-only local PM CLI (`pnpm`, `bun`,
+   `yarn` Classic/Berry, `npm`, `pip-audit`, `cargo audit`) with pure-Python
+   CVSS v3.0/v3.1 scoring. **Always runs full-repo** (never skipped by `--diff-only`).
+2. **Secret & Tracked/Staged `.env` Shield (Blocking)** — Detects tracked or
+   staged `.env*` files, 13+ provider credential signatures (PEM, Stripe, AWS,
+   GitHub classic & fine-grained PATs, Slack, Supabase, Resend, Google,
+   Upstash/QStash, DB URIs, `NEXT_PUBLIC_*SECRET*`), and high-entropy secret
+   literals. **Redacts all matched values immediately** (zero raw secret
+   exfiltration in JSON/SARIF) and is never bypassable inline or via baseline.
 3. **Public Assets (Warning)** — Flags static media files larger than `500 KB`
-   (configurable via `--max-asset-kb` or `.shipgate.json`) inside `public/`.
-4. **DB N+1 Guard (Warning)** — Brace-aware scan of `src/` for awaited DB calls
-   (`prisma.*`, `db.*`, `supabase.from(...)`, Mongoose async queries) inside
-   sequential loops (`for`, `for await`, `while`, `.forEach(async`). Honors
-   `// ship-gate-ignore` on the query or preceding line.
-5. **UI LCP Check (Advisory)** — Lists non-deleted modified or untracked
-   `src/app/**/page.{tsx,jsx}` and `app/**/page.{tsx,jsx}` files via Git.
+   (configurable) inside `public/`.
+4. **DB & I/O N+1 Guard (Warning)** — Stack-based brace-aware scan of `src/`
+   reporting all sequential `await` calls inside loops (`prisma.*`, `db.*`,
+   Drizzle `db.select/insert/update/delete`, `supabase.from`, Mongoose, `fetch`,
+   `resend.emails.send`). Supports `// ship-gate-ignore`.
+5. **UI LCP Check (Advisory)** — Lists modified `src/app/**/page.{tsx,jsx}` and
+   `app/**/page.{tsx,jsx}` routes and flags static LCP anti-patterns (`<img>`
+   without `next/image`, `export const dynamic = "force-dynamic"`).
+6. **Server & Webhook Security (Warning)** — Detects `"use client"` server-module
+   leaks, audits `"use server"` actions **per function** for both authentication
+   and schema validation (Zod/Valibot), and checks webhook routes for signature
+   verification (`verify` / `constructEvent` / `Webhook`).
+7. **DB Migrations & Supabase RLS Shield (Warning)** — Flags destructive SQL
+   (`DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `ADD COLUMN NOT NULL` without
+   `DEFAULT`) and resolves `supabase/migrations/*.sql` chronologically to catch
+   `public` tables missing `ENABLE ROW LEVEL SECURITY`.
+8. **Env Sync (Warning)** — Cross-checks `process.env.*` / `import.meta.env.*` /
+   typed `env.*` in `src/` against `.env.example`/`.schema` and `src/env.ts`.
 
 ## Usage
 
 ```bash
-# Standard full-repo run
+# Full-repo audit (parallel execution)
 python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py
 
-# Diff-only PR check (against origin/main) with GitHub Actions annotations
-python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py --diff-only --base origin/main --format github
+# Pre-commit check on staged Git index blobs only
+python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py --staged --skip-cve
 
-# Markdown summary (e.g., for $GITHUB_STEP_SUMMARY)
-python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py --format markdown
+# PR diff-only check against origin/main + SARIF 2.1.0 report
+python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py --base origin/main --format sarif
+
+# Initialize .shipgate.json or install a portable Git/Husky pre-commit hook
+python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py --init
+python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py --install-hook
 ```
 
-### CLI Options
+### Key CLI Flags
 
 | Flag | Purpose |
 | :--- | :--- |
 | `--cwd <path>` | Target repository root directory (default: `.`). |
-| `--config <path>` | Path to custom `.shipgate.json` (auto-loaded from repo root if present). |
-| `--diff-only` | Filter Secrets, Public Assets, N+1, and LCP to modified Git files (CVEs stay full-repo). |
-| `--base <ref>` | Git base ref for PR diffs (e.g. `origin/main`); implies `--diff-only`. |
-| `--max-asset-kb <int>` | Override `public/` asset size threshold (`>= 1`, default: `500`). |
-| `--strict` | Fail-closed: exit `1` on **any** `WARN` (including offline/timeout CVE audit). |
-| `--format <fmt>` | Output format: `text` (default), `json`, `markdown`, or `github`. |
-| `--json` | Backwards-compatible alias for `--format json`. |
-| `--skip-cve` | Skip the package manager network CVE check. |
-| `--delegate-rsi` | Delegate to `evals/rsi_orchestrator.py --sprint-gate` when present (exclusive with standalone flags). |
+| `--config <path>` | Custom `.shipgate.json` path (auto-loaded from repo root). |
+| `--diff-only` / `--base <ref>` | Filter Checks 2–8 to changed workspace / PR files (CVEs stay full-repo). |
+| `--staged` | Scan exclusively staged Git index blobs (`git cat-file --batch`). |
+| `--cve-engine {auto,osv,pm}` | Select hybrid (`auto`), `osv` (OSV.dev API), or `pm` (local CLI). |
+| `--baseline <path>` / `--write-baseline` | Suppress or record legacy non-secret/non-CVE findings with count quotas. |
+| `--init [--force]` | Generate a strict, stack-tailored `.shipgate.json`. |
+| `--install-hook [--pre-push]` | Install a portable, worktree-safe Git or Husky hook. |
+| `--strict` | Fail-closed: exit `1` on **any** `WARN` across all 8 checks. |
+| `--format {text,json,markdown,github,sarif}` | Output format (`--json` alias supported). |
+| `--skip-cve` | Skip dependency CVE audit. |
+| `--delegate-rsi` | Delegate to `evals/rsi_orchestrator.py --sprint-gate` when present. |
 
-For `.shipgate.json` schema, glob rules, and CI integration snippets, read
+For `.shipgate.json` v2 schema, baseline rules, and GitHub Action usage, read
 [references/config-schema.md](./references/config-schema.md).
 
 ## Procedure
 
-1. Run the gate (`--diff-only` for quick pre-commit checks, full-repo before releases).
-2. Remediate any `[FAIL]` (CVEs or exposed secrets) before committing; review `[WARN]` items or explicitly document intentional exceptions in `.shipgate.json` / `// ship-gate-ignore` (N+1 only).
-3. After modifying the skill scripts, run the offline test suite:
+1. Run the gate (`--staged --skip-cve` pre-commit, `--base origin/main` on PRs, full-repo before releases).
+2. Fix `[FAIL]` items immediately; remediate `[WARN]` items or use `--write-baseline` / `.shipgate.json` / `// ship-gate-ignore` (`-- ship-gate-ignore` in SQL) where appropriate.
+3. Verify changes to skill scripts with the offline unit test suite:
    ```bash
    python .agents/skills/ship-integrity-gate/scripts/test_ship_integrity_gate.py -v
    ```

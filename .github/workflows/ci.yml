@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   test:
-    name: Unit Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    name: Unit Tests & Packaging (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -31,8 +31,13 @@ jobs:
       - name: Run offline unit test suite
         run: python .agents/skills/ship-integrity-gate/scripts/test_ship_integrity_gate.py -v
 
+      - name: Verify console_script package installation
+        run: |
+          python -m pip install --no-deps .
+          ship-integrity-gate --help
+
   dogfood:
-    name: Dogfood Ship Integrity Gate
+    name: Dogfood Ship Integrity Gate v2
     runs-on: ubuntu-latest
 
     steps:
@@ -44,10 +49,16 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run Ship Integrity Gate on this repository
+      - name: Run Ship Integrity Gate (--strict, GitHub format)
         run: |
           python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py \
             --skip-cve --strict --format github
+
+      - name: Validate SARIF 2.1.0 output generation
+        run: |
+          python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py \
+            --skip-cve --format sarif > shipgate.sarif
+          python -c "import json; d=json.load(open('shipgate.sarif')); assert d['version']=='2.1.0'"
 
       - name: Publish Gate Summary
         if: always()

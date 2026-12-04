@@ -1,16 +1,20 @@
-# Ship Integrity Gate — Configuration & CI Reference
+# Ship Integrity Gate v2 — Configuration, Baseline & CI Reference
 
-## `.shipgate.json` Schema
+## `.shipgate.json` Schema (v2.0.0)
 
-Place an optional `.shipgate.json` at the root of the target repository (or pass
-`--config <path>`). Unknown keys or invalid types fail fast with exit code `2`.
+Place an optional `.shipgate.json` (strict RFC 8259 JSON — no comments or unknown
+keys) at the root of the target repository, or generate one automatically via
+`--init`. Unknown keys or invalid types fail fast with exit code `2`.
 
 ```json
 {
   "maxAssetKb": 500,
+  "cveEngine": "auto",
+  "entropyThreshold": 4.2,
+  "baselinePath": ".shipgate-baseline.json",
   "ignorePaths": [
     "src/app/api/seed/**",
-    "src/app/actions/demo-actions.ts",
+    "prisma/seed.ts",
     "public/images/hero-freight.jpg"
   ],
   "rules": {
@@ -18,7 +22,10 @@ Place an optional `.shipgate.json` at the root of the target repository (or pass
     "secrets": "fail",
     "publicAssets": "warn",
     "dbNPlusOne": "warn",
-    "uiLcp": "info"
+    "uiLcp": "info",
+    "serverSecurity": "warn",
+    "dbMigrations": "warn",
+    "envSync": "warn"
   }
 }
 ```
@@ -27,44 +34,73 @@ Place an optional `.shipgate.json` at the root of the target repository (or pass
 
 - **`maxAssetKb`** (`integer >= 1`, default `500`): threshold for oversized
   `public/` media files. Overridden by `--max-asset-kb`.
+- **`cveEngine`** (`"auto"` | `"osv"` | `"pm"`, default `"auto"`):
+  - `"auto"`: queries **OSV.dev** for `package-lock.json`, `uv.lock`, `poetry.lock`,
+    `requirements.txt`, `Cargo.lock`, and `go.mod`; preserves prod-only PM CLI
+    audits for `pnpm`/`yarn`/`bun` when available, falling back to OSV.dev if the
+    PM binary is missing.
+  - `"osv"`: forces OSV.dev batch API across all text lockfiles.
+  - `"pm"`: forces local CLI package manager auditors only.
+- **`entropyThreshold`** (`number` in `[3.0, 6.0]`, default `4.2`): Shannon
+  entropy threshold (bits/char) for high-entropy string literals assigned to
+  `*SECRET*`, `*TOKEN*`, `*API_KEY*`, `*PRIVATE_KEY*`, or `*PASSWORD*` variables.
+- **`baselinePath`** (`string`, optional): path to `.shipgate-baseline.json`
+  generated via `--write-baseline`.
 - **`ignorePaths`** (`string[]`, default `[]`): POSIX glob patterns (`**`, `*`,
-  `?`) matched against repository-relative forward-slash paths. Works identically
-  across Python 3.10–3.13+ on Windows, macOS, and Linux.
+  `?`) matched against repository-relative forward-slash paths.
 - **`rules`** (`object`): per-check severity override (`"off"` | `"info"` |
   `"warn"` | `"fail"`). Allowed keys: `cves`, `secrets`, `publicAssets`,
-  `dbNPlusOne`, `uiLcp`.
-  - Tip: on repositories already running `evals/security_audit.py`, you can set
-    `"secrets": "off"` to avoid duplicating secret scans if desired.
+  `dbNPlusOne`, `uiLcp`, `serverSecurity`, `dbMigrations`, `envSync`.
 
-## Inline Exclusion (`// ship-gate-ignore`)
+## Inline Exclusions (`ship-gate-ignore`)
 
-Supported **only** by the `dbNPlusOne` check (on the query line or the line
-immediately above it):
+- **Supported** on:
+  - `dbNPlusOne`, `uiLcp`, `serverSecurity` (Server Actions only), and `envSync`
+    via `// ship-gate-ignore` on the target line or line immediately above.
+  - `dbMigrations` via `-- ship-gate-ignore` in `.sql` files.
+- **Intentionally ignored** on `cves`, `secrets`, `"use client"` boundary leaks,
+  and webhook signature checks so critical security boundaries cannot be silently
+  bypassed inline.
 
-```ts
-for (const row of seedRows) {
-  // ship-gate-ignore: one-time seed script
-  await prisma.vehicle.upsert({ where: { id: row.id }, update: {}, create: row });
-}
+## Baseline & Ratchet Mode (`.shipgate-baseline.json`)
+
+Freeze legacy warnings on existing repositories while blocking any new regression:
+
+```bash
+# Record current non-secret / non-CVE findings
+python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py --write-baseline
+
+# Enforce zero new warnings in CI
+python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py \
+  --baseline .shipgate-baseline.json --strict
 ```
 
-Inline ignore comments are **intentionally ignored** by the Secret Shield and
-CVE audit so sensitive security checks cannot be silently bypassed in code.
+- Fingerprints are line-number resilient and track **multiplicity counts** (adding
+  a 2nd identical N+1 query in a file with `count: 1` still triggers a warning).
+- `secrets` and `cves` can **never** be stored or suppressed in a baseline file.
 
-## GitHub Actions Usage Example
-
-```yaml
-- name: Run Ship Integrity Gate
-  run: |
-    python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py \
-      --diff-only --base origin/main --format github
-```
-
-For a PR job summary:
+## GitHub Actions & SARIF 2.1.0 Code Scanning
 
 ```yaml
-- name: Ship Integrity Gate Summary
-  run: |
-    python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py \
-      --diff-only --base origin/main --format markdown >> "$GITHUB_STEP_SUMMARY"
+permissions:
+  contents: read
+  security-events: write # Required when uploading SARIF to GitHub Code Scanning
+
+steps:
+  - uses: actions/checkout@v4
+    with:
+      fetch-depth: 0
+
+  - name: Run Ship Integrity Gate
+    uses: <owner>/ship-integrity-gate@v2
+    with:
+      base: origin/main
+      strict: "true"
+      sarif-file: shipgate.sarif
+
+  - name: Upload SARIF to GitHub Security
+    if: always()
+    uses: github/codeql-action/upload-sarif@v3
+    with:
+      sarif_file: shipgate.sarif
 ```

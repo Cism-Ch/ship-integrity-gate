@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Comprehensive offline unit tests for Ship Integrity Gate (v1.0.0)."""
+"""Comprehensive offline unit tests for Ship Integrity Gate (v1 + v2.0.0)."""
 
 from __future__ import annotations
 
@@ -11,10 +11,12 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import gate_osv
 import ship_integrity_gate as sig
 from gate_config import is_path_ignored
 
@@ -33,7 +35,9 @@ def _init_git_repo(root: Path) -> None:
     )
 
 
-class TestShipIntegrityGateV1(unittest.TestCase):
+class TestShipIntegrityGateV1Compat(unittest.TestCase):
+    """Preserves all 10 original v1.0.0 backwards-compatibility tests."""
+
     def test_posix_glob_supports_double_star_across_python_versions(self) -> None:
         patterns = [
             sig.compile_posix_glob("src/app/api/seed/**"),
@@ -53,7 +57,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
             root = Path(tmp)
             cfg_file = root / ".shipgate.json"
 
-            # Valid config
             cfg_file.write_text(
                 json.dumps(
                     {
@@ -90,12 +93,11 @@ class TestShipIntegrityGateV1(unittest.TestCase):
             with self.assertRaises(sig.ConfigError):
                 sig.load_gate_config(root)
 
-            # Invalid maxAssetKb rejected (including bool True which is subclass of int)
+            # Invalid maxAssetKb rejected (including bool True)
             cfg_file.write_text(json.dumps({"maxAssetKb": True}), encoding="utf-8")
             with self.assertRaises(sig.ConfigError):
                 sig.load_gate_config(root)
 
-            # CLI exits with code 2 on malformed config
             err = io.StringIO()
             with redirect_stderr(err):
                 code = sig.main(["--cwd", str(root), "--skip-cve"])
@@ -127,7 +129,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
             src = root / "src" / "services"
             src.mkdir(parents=True)
 
-            # 1. Real Prisma N+1 in for-of loop
             (src / "prisma_n1.ts").write_text(
                 "export async function a(ids: string[]) {\n"
                 "  for (const id of ids) {\n"
@@ -137,7 +138,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 2. Real Supabase N+1 in while loop + Mongoose in forEach(async)
             (src / "multi_orm.ts").write_text(
                 "export async function b(queue: string[]) {\n"
                 "  while (queue.length > 0) {\n"
@@ -150,7 +150,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 3. Ignored via // ship-gate-ignore (previous line & same line)
             (src / "ignored.ts").write_text(
                 "export async function seed(rows: any[]) {\n"
                 "  for (const r of rows) {\n"
@@ -164,7 +163,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 4. Safe patterns: closed loops, Promise.all(.map(async)), Array.find
             (src / "safe.ts").write_text(
                 "export async function safe(items: string[]) {\n"
                 "  let sum = 0;\n"
@@ -193,13 +191,11 @@ class TestShipIntegrityGateV1(unittest.TestCase):
             root = Path(tmp)
             _init_git_repo(root)
 
-            # Tracked .env must FAIL; tracked .env.example must PASS
             (root / ".env").write_text("SECRET=1\n", encoding="utf-8")
             (root / ".env.example").write_text("SECRET=placeholder\n", encoding="utf-8")
 
             src = root / "src"
             src.mkdir()
-            # Build fake tokens dynamically so static audits of this test file stay clean
             aws_token = "AKIA" + "0123456789ABCDEF"
             public_secret_var = "NEXT_PUBLIC_" + "STRIPE_SECRET"
             (src / "leak.ts").write_text(
@@ -231,7 +227,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
             self.assertFalse(any(h["file"] == ".env.example" for h in hits))
             self.assertFalse(any(h["file"] == "src/safe_doc.ts" for h in hits))
 
-            # Full gate MUST FAIL on secrets
             report = sig.run_ship_integrity_gate(
                 root, skip_cve=True, emit_output=False
             )
@@ -243,7 +238,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
             root = Path(tmp)
             _init_git_repo(root)
 
-            # Base commit has legacy oversized asset + legacy N+1
             (root / "package.json").write_text("{}", encoding="utf-8")
             pub = root / "public"
             pub.mkdir()
@@ -262,14 +256,12 @@ class TestShipIntegrityGateV1(unittest.TestCase):
                 ["git", "rev-parse", "HEAD"], cwd=str(root), text=True
             ).strip()
 
-            # New commit adds only a clean file (lockfile & legacy untouched)
             (src / "clean.ts").write_text("export const ok = true;\n", encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=str(root), check=True)
             subprocess.run(
                 ["git", "commit", "-q", "-m", "feature"], cwd=str(root), check=True
             )
 
-            # Mock CVE audit returning FAIL to prove --diff-only NEVER skips CVEs!
             with patch.object(
                 sig,
                 "run_dependency_cve_audit",
@@ -294,7 +286,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
             root = Path(tmp)
             (root / "package.json").write_text("{}", encoding="utf-8")
 
-            # stderr warning + stdout network error -> WARN
             net_res = MagicMock(
                 returncode=1,
                 stderr="npm warn Unknown project config",
@@ -307,7 +298,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
                 self.assertEqual(status, "WARN")
                 self.assertIn("network unavailable", msg)
 
-            # stderr warning + stdout CVE summary -> FAIL preserving stdout details
             cve_res = MagicMock(
                 returncode=1,
                 stderr="npm warn deprecated foo",
@@ -320,7 +310,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
                 self.assertEqual(status, "FAIL")
                 self.assertIn("3 high severity vulnerabilities", msg)
 
-            # Bun detection + exact `bun audit --prod --audit-level=high` command
             (root / "bun.lock").write_text("", encoding="utf-8")
             self.assertEqual(sig.detect_package_manager(root), "bun")
             ok_res = MagicMock(returncode=0, stdout="", stderr="")
@@ -335,7 +324,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
                 )
             (root / "bun.lock").unlink()
 
-            # Yarn Berry detection
             (root / "yarn.lock").write_text("", encoding="utf-8")
             (root / ".yarnrc.yml").write_text(
                 "nodeLinker: node-modules\n", encoding="utf-8"
@@ -406,16 +394,14 @@ class TestShipIntegrityGateV1(unittest.TestCase):
             pub.mkdir()
             (pub / "big.png").write_bytes(b"x" * (600 * 1024))
 
-            # JSON format
             buf_json = io.StringIO()
             with redirect_stdout(buf_json):
                 code = sig.main(["--cwd", str(root), "--skip-cve", "--json"])
             self.assertEqual(code, 0)
             payload = json.loads(buf_json.getvalue())
-            self.assertEqual(payload["version"], "1.0.0")
+            self.assertEqual(payload["version"], sig.GATE_VERSION)
             self.assertEqual(payload["checks"]["public_assets"]["count"], 1)
 
-            # Markdown format
             buf_md = io.StringIO()
             with redirect_stdout(buf_md):
                 code = sig.main(
@@ -425,7 +411,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
             self.assertIn("## Ship Integrity Gate", buf_md.getvalue())
             self.assertIn("`public/big.png`", buf_md.getvalue())
 
-            # GitHub Actions annotations format
             buf_gh = io.StringIO()
             with redirect_stdout(buf_gh):
                 code = sig.main(
@@ -434,7 +419,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("::warning file=public/big.png", buf_gh.getvalue())
 
-            # Conflicting --json + --format markdown -> exit 2
             err1 = io.StringIO()
             with redirect_stderr(err1):
                 code_err = sig.main(
@@ -442,7 +426,6 @@ class TestShipIntegrityGateV1(unittest.TestCase):
                 )
             self.assertEqual(code_err, 2)
 
-            # Conflicting --delegate-rsi + --diff-only -> exit 2
             err2 = io.StringIO()
             with redirect_stderr(err2):
                 code_err2 = sig.main(
@@ -450,6 +433,640 @@ class TestShipIntegrityGateV1(unittest.TestCase):
                 )
             self.assertEqual(code_err2, 2)
             self.assertIn("--delegate-rsi", err2.getvalue())
+
+
+class TestShipIntegrityGateV2(unittest.TestCase):
+    """Comprehensive v2.0.0 feature, security, and edge-case tests."""
+
+    def test_v2_init_generates_strict_valid_json_and_respects_force(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "next.config.ts").write_text("export default {};\n", encoding="utf-8")
+            (root / "prisma" / "migrations").mkdir(parents=True)
+            (root / "prisma" / "seed.ts").write_text("// seed\n", encoding="utf-8")
+            (root / ".env.example").write_text("DATABASE_URL=\n", encoding="utf-8")
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = sig.main(["--cwd", str(root), "--init"])
+            self.assertEqual(code, 0)
+
+            # Generated .shipgate.json must pass strict schema validation immediately
+            cfg = sig.load_gate_config(root)
+            self.assertEqual(cfg.cve_engine, "auto")
+            self.assertEqual(cfg.rules["uiLcp"], "info")
+            self.assertEqual(cfg.rules["dbMigrations"], "warn")
+            self.assertEqual(cfg.rules["envSync"], "warn")
+            self.assertIn("prisma/seed.ts", cfg.ignore_paths)
+
+            # Re-running --init without --force must exit 2
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code2 = sig.main(["--cwd", str(root), "--init"])
+            self.assertEqual(code2, 2)
+
+            # Re-running with --init --force must succeed
+            with redirect_stdout(io.StringIO()):
+                code3 = sig.main(["--cwd", str(root), "--init", "--force"])
+            self.assertEqual(code3, 0)
+
+    def test_v2_secret_redaction_never_exfiltrates_across_all_5_formats(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+
+            stripe_secret = "sk_live_" + "9876543210abcdefGHIJKL"
+            gh_pat = "github_pat_" + "11AABBCCDDEEFF00112233445566"
+            supa_tok = "sbp_" + "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+            resend_key = "re_" + "ZzYyXxWwVvUuTtSsRrQq1234"
+            db_pass = "SuperSecretProdPass99!"
+            entropy_val = "x9#Kp2$mQ8!vL5@nR3&wZ7*jB4"
+
+            (src / "secrets.ts").write_text(
+                f'export const S1 = "{stripe_secret}";\n'
+                f'export const S2 = "{gh_pat}";\n'
+                f'export const S3 = "{supa_tok}";\n'
+                f'export const S4 = "{resend_key}";\n'
+                f'export const DB = "postgresql://admin:{db_pass}@db.prod.internal:5432/app";\n'
+                f'export const CUSTOM_API_SECRET = "{entropy_val}";\n',
+                encoding="utf-8",
+            )
+
+            raw_secrets = (
+                stripe_secret,
+                gh_pat,
+                supa_tok,
+                resend_key,
+                db_pass,
+                entropy_val,
+            )
+
+            for fmt in ("text", "json", "markdown", "github", "sarif"):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    exit_code = sig.main(
+                        ["--cwd", str(root), "--skip-cve", "--format", fmt]
+                    )
+                self.assertEqual(exit_code, 1)
+                rendered = buf.getvalue()
+                for raw_val in raw_secrets:
+                    self.assertNotIn(
+                        raw_val,
+                        rendered,
+                        f"Raw secret leaked in format={fmt}: {raw_val[:8]}...",
+                    )
+
+    def test_v2_staged_mode_reads_git_index_blobs_and_ignores_unstaged_drafts(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+
+            src = root / "src"
+            src.mkdir()
+            (src / "base.ts").write_text("export const v = 1;\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=str(root), check=True)
+            subprocess.run(
+                ["git", "commit", "-q", "-m", "init"], cwd=str(root), check=True
+            )
+
+            # 1. Stage a file containing a Drizzle N+1 loop
+            target = src / "orders.ts"
+            target.write_text(
+                "export async function sync(ids: string[]) {\n"
+                "  for (const id of ids) {\n"
+                "    await db.update(orders);\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "src/orders.ts"], cwd=str(root), check=True)
+
+            # 2. Overwrite working-tree file with clean code WITHOUT staging it!
+            target.write_text("export const cleanOnDisk = true;\n", encoding="utf-8")
+
+            # 3. Create an unstaged scratch file on disk with an AWS secret
+            aws_tok = "AKIA" + "FEDCBA9876543210"
+            (src / "unstaged_scratch.ts").write_text(
+                f'export const K = "{aws_tok}";\n', encoding="utf-8"
+            )
+
+            report = sig.run_ship_integrity_gate(
+                root, staged=True, skip_cve=True, emit_output=False
+            )
+            # Staged N+1 MUST be caught from the Git index blob
+            self.assertEqual(report["checks"]["db_n_plus_one"]["count"], 1)
+            self.assertEqual(
+                report["checks"]["db_n_plus_one"]["items"][0]["file"], "src/orders.ts"
+            )
+            # Unstaged scratch secret MUST NOT be scanned in --staged mode
+            self.assertEqual(report["checks"]["secrets"]["count"], 0)
+            self.assertTrue(report["passed"])
+
+    def test_v2_cvss_v3_vector_math_and_osv_severity_classification(self) -> None:
+        # Critical 10.0 (Scope Changed: Log4Shell-style vector)
+        self.assertEqual(
+            sig.compute_cvss_v3_score(
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"
+            ),
+            10.0,
+        )
+        # Critical 9.8 (Scope Unchanged)
+        self.assertEqual(
+            sig.compute_cvss_v3_score(
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+            ),
+            9.8,
+        )
+        # High 7.5
+        self.assertEqual(
+            sig.compute_cvss_v3_score(
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+            ),
+            7.5,
+        )
+        # Medium 5.3
+        self.assertEqual(
+            sig.compute_cvss_v3_score(
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+            ),
+            5.3,
+        )
+        # Zero impact -> 0.0
+        self.assertEqual(
+            sig.compute_cvss_v3_score(
+                "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"
+            ),
+            0.0,
+        )
+
+        # Classification: ecosystem_specific, CVSS v3 medium, and CVSS:4.0 conservative HIGH fallback
+        self.assertEqual(
+            gate_osv.classify_osv_vuln_severity(
+                {"affected": [{"ecosystem_specific": {"severity": "CRITICAL"}}]}
+            ),
+            "CRITICAL",
+        )
+        self.assertEqual(
+            gate_osv.classify_osv_vuln_severity(
+                {
+                    "severity": [
+                        {
+                            "type": "CVSS_V3",
+                            "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                        }
+                    ]
+                }
+            ),
+            "MEDIUM",
+        )
+        self.assertEqual(
+            gate_osv.classify_osv_vuln_severity(
+                {"severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L"}]}
+            ),
+            "HIGH",
+        )
+
+    def test_v2_lockfile_parsers_python310_compat_and_osv_pagination(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # package-lock.json v3 (prod vs dev filtering)
+            (root / "package-lock.json").write_text(
+                json.dumps(
+                    {
+                        "lockfileVersion": 3,
+                        "packages": {
+                            "": {"name": "app", "version": "1.0.0"},
+                            "node_modules/next": {"version": "15.0.0"},
+                            "node_modules/vitest": {"version": "2.0.0", "dev": True},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # poetry.lock (prod vs dev category)
+            (root / "poetry.lock").write_text(
+                '[[package]]\nname = "fastapi"\nversion = "0.110.0"\ncategory = "main"\n\n'
+                '[[package]]\nname = "pytest"\nversion = "8.0.0"\ncategory = "dev"\n',
+                encoding="utf-8",
+            )
+            # Cargo.lock
+            (root / "Cargo.lock").write_text(
+                '[[package]]\nname = "tokio"\nversion = "1.36.0"\n',
+                encoding="utf-8",
+            )
+            # go.mod
+            (root / "go.mod").write_text(
+                "module example.com/app\n\ngo 1.22\n\nrequire (\n\tgolang.org/x/net v0.21.0\n)\n",
+                encoding="utf-8",
+            )
+
+            deps, lockfiles = gate_osv.collect_lockfile_dependencies(root)
+            names = {(d.name, d.version, d.ecosystem) for d in deps}
+            self.assertIn(("next", "15.0.0", "npm"), names)
+            self.assertNotIn(("vitest", "2.0.0", "npm"), names)
+            self.assertIn(("fastapi", "0.110.0", "PyPI"), names)
+            self.assertNotIn(("pytest", "8.0.0", "PyPI"), names)
+            self.assertIn(("tokio", "1.36.0", "crates.io"), names)
+            self.assertIn(("golang.org/x/net", "v0.21.0", "Go"), names)
+            self.assertEqual(
+                lockfiles,
+                ["package-lock.json", "poetry.lock", "Cargo.lock", "go.mod"],
+            )
+
+            # Test OSV querybatch pagination (next_page_token) + hydration
+            calls: list[tuple[str, dict[str, Any] | None]] = []
+
+            def fake_http_json(
+                url: str, *, payload: dict[str, Any] | None = None, timeout: float = 10.0
+            ) -> dict[str, Any]:
+                calls.append((url, payload))
+                if url.endswith("/querybatch"):
+                    assert payload is not None
+                    q0 = payload["queries"][0]
+                    if "page_token" not in q0:
+                        res = [{"vulns": [], "next_page_token": "page2"}] + [
+                            {"vulns": []} for _ in payload["queries"][1:]
+                        ]
+                        return {"results": res}
+                    return {"results": [{"vulns": [{"id": "GHSA-test-high"}]}]}
+                return {
+                    "id": "GHSA-test-high",
+                    "summary": "Critical RCE",
+                    "database_specific": {"severity": "CRITICAL"},
+                }
+
+            with patch.object(gate_osv, "_http_json", side_effect=fake_http_json):
+                status, msg = sig.run_dependency_cve_audit(root, cve_engine="osv")
+                self.assertEqual(status, "FAIL")
+                self.assertIn("GHSA-test-high", msg)
+                self.assertGreaterEqual(len(calls), 3)
+
+            # Test bun.lock JSONC parser with trailing commas & comments
+            (root / "package-lock.json").unlink()
+            (root / "bun.lock").write_text(
+                '{\n  // comment\n  "packages": {\n    "zod": ["zod@3.23.8", {}],\n  },\n}\n',
+                encoding="utf-8",
+            )
+            bun_deps = gate_osv.parse_bun_lock(root / "bun.lock", "bun.lock")
+            self.assertEqual(len(bun_deps), 1)
+            self.assertEqual((bun_deps[0].name, bun_deps[0].version), ("zod", "3.23.8"))
+
+    def test_v2_n_plus_one_stack_reports_multiple_hits_long_loops_drizzle_and_fetch(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+
+            filler = "\n".join(
+                f'    const msg{i} = "brace_in_string_{{_{i}_}}";' for i in range(50)
+            )
+            (src / "long_loop.ts").write_text(
+                "export async function processAll(rows: any[]) {\n"
+                "  for (const row of rows) {\n"
+                f"{filler}\n"
+                "    await db.select().from(users);\n"
+                "    await fetch('https://api.example.com/sync');\n"
+                "    await resend.emails.send({ to: row.email });\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            hits = sig.audit_n_plus_one_queries(root)
+            self.assertEqual(len(hits), 3)
+
+    def test_v2_ui_lcp_static_hints_raw_img_and_force_dynamic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+
+            page = root / "src" / "app" / "landing" / "page.tsx"
+            page.parent.mkdir(parents=True)
+            page.write_text(
+                'export const dynamic = "force-dynamic";\n'
+                "export default function Page() {\n"
+                '  return <img src="/hero.png" alt="hero" />;\n'
+                "}\n",
+                encoding="utf-8",
+            )
+
+            rep = sig.run_ship_integrity_gate(
+                root, skip_cve=True, emit_output=False
+            )
+            lcp = rep["checks"]["ui_lcp_advisory"]
+            self.assertEqual(lcp["pages"], ["src/app/landing/page.tsx"])
+            hint_rules = {h["rule"] for h in lcp["hints"]}
+            self.assertEqual(hint_rules, {"force-dynamic-page", "raw-img-tag"})
+
+    def test_v2_server_security_client_leak_per_function_actions_and_webhooks(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            client_comp = root / "src" / "components" / "BadClient.tsx"
+            client_comp.parent.mkdir(parents=True)
+            client_comp.write_text(
+                '"use client";\n'
+                'import { prisma } from "@/lib/prisma";\n'
+                "export function BadClient() { return null; }\n",
+                encoding="utf-8",
+            )
+
+            actions = root / "src" / "app" / "actions" / "orders.ts"
+            actions.parent.mkdir(parents=True)
+            actions.write_text(
+                '"use server";\n'
+                "export async function safeAction(input: unknown) {\n"
+                "  const s = await auth();\n"
+                "  const d = OrderSchema.safeParse(input);\n"
+                "  return { s, d };\n"
+                "}\n"
+                "export async function missingAuthAction(input: unknown) {\n"
+                "  const d = OrderSchema.parse(input);\n"
+                "  return d;\n"
+                "}\n"
+                "export async function missingZodAction(orderId: string) {\n"
+                "  const s = await getSession();\n"
+                "  return s;\n"
+                "}\n"
+                "// ship-gate-ignore: intentional public health ping\n"
+                "export async function publicAction(ping: string) {\n"
+                "  return ping;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            bad_wh = root / "src" / "app" / "api" / "webhooks" / "stripe" / "route.ts"
+            bad_wh.parent.mkdir(parents=True)
+            bad_wh.write_text(
+                "export async function POST(req: Request) {\n"
+                "  const body = await req.json();\n"
+                "  return Response.json({ ok: true });\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            ok_wh = root / "src" / "app" / "api" / "webhooks" / "qstash" / "route.ts"
+            ok_wh.parent.mkdir(parents=True)
+            ok_wh.write_text(
+                "export async function POST(req: Request) {\n"
+                "  await receiver.verify({ signature: '', body: '' });\n"
+                "  return Response.json({ ok: true });\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            hits = sig.audit_server_security(root)
+            found = {(h["rule"], h["target"]) for h in hits}
+            self.assertIn(("client-server-leak", "@/lib/prisma"), found)
+            self.assertIn(("server-action-missing-auth", "missingAuthAction"), found)
+            self.assertIn(
+                ("server-action-missing-validation", "missingZodAction"), found
+            )
+            self.assertIn(
+                (
+                    "webhook-missing-verify",
+                    "src/app/api/webhooks/stripe/route.ts",
+                ),
+                found,
+            )
+            self.assertEqual(len(hits), 4)
+
+    def test_v2_db_migrations_destructive_sql_and_cross_file_supabase_rls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+
+            supa = root / "supabase" / "migrations"
+            supa.mkdir(parents=True)
+            (supa / "001_init.sql").write_text(
+                "CREATE TABLE public.accounts (id uuid PRIMARY KEY);\n"
+                "CREATE TABLE public.audit_logs (id uuid PRIMARY KEY);\n"
+                "CREATE TEMP TABLE scratch_import (id int);\n",
+                encoding="utf-8",
+            )
+            (supa / "002_rls_and_alter.sql").write_text(
+                "ALTER TABLE public.accounts ENABLE ROW LEVEL SECURITY;\n"
+                "ALTER TABLE public.accounts ADD COLUMN org_id uuid NOT NULL;\n"
+                "ALTER TABLE public.accounts ADD COLUMN active boolean NOT NULL DEFAULT true;\n",
+                encoding="utf-8",
+            )
+
+            hits = sig.audit_db_migrations(root)
+            rules_targets = {(h["rule"], h["target"]) for h in hits}
+            # accounts has RLS enabled in 002; scratch_import is TEMP; only audit_logs lacks RLS!
+            self.assertIn(("supabase-missing-rls", "audit_logs"), rules_targets)
+            self.assertNotIn(("supabase-missing-rls", "accounts"), rules_targets)
+            self.assertNotIn(("supabase-missing-rls", "scratch_import"), rules_targets)
+            # ADD COLUMN org_id NOT NULL without DEFAULT flagged; active DEFAULT true allowed!
+            self.assertEqual(
+                sum(1 for h in hits if h["rule"] == "add-not-null-without-default"), 1
+            )
+
+    def test_v2_env_sync_templates_commented_vars_and_typed_env_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tpl_content = "DATABASE_URL=postgres://...\n# REDIS_URL=redis://...\n"
+            (root / ".env.example").write_text(tpl_content, encoding="utf-8")
+
+            src = root / "src"
+            src.mkdir()
+            (src / "env.ts").write_text(
+                "export const env = { DATABASE_URL: z.string() };\n",
+                encoding="utf-8",
+            )
+            (src / "client.ts").write_text(
+                'import { env } from "@/env";\n'
+                "export const dbUrl = env.DATABASE_URL;\n"
+                "export const redis = process.env.REDIS_URL;\n"
+                "export const missing = process.env.RESEND_API_KEY;\n"
+                "export const mode = process.env.NODE_ENV;\n",
+                encoding="utf-8",
+            )
+            (src / "local_env_obj.ts").write_text(
+                "const env = { LOCAL_ONLY: 1 };\nexport const x = env.LOCAL_ONLY;\n",
+                encoding="utf-8",
+            )
+
+            skip_reason, hits = sig.audit_env_sync(root)
+            self.assertIsNone(skip_reason)
+            targets = {(h["rule"], h["target"]) for h in hits}
+            self.assertIn(("missing-env-template", "REDIS_URL"), targets)
+            self.assertIn(("missing-env-template", "RESEND_API_KEY"), targets)
+            self.assertIn(("missing-env-schema", "REDIS_URL"), targets)
+            self.assertNotIn(("missing-env-template", "DATABASE_URL"), targets)
+            self.assertNotIn(("missing-env-template", "LOCAL_ONLY"), targets)
+            # Ensure .env.example was strictly read-only
+            self.assertEqual(
+                (root / ".env.example").read_text(encoding="utf-8"), tpl_content
+            )
+
+    def test_v2_baseline_multiplicity_line_resilience_and_no_secret_suppression(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+            stripe_tok = "sk_live_" + "ABCDEF0123456789abcdef"
+            (src / "svc.ts").write_text(
+                f'export const K = "{stripe_tok}";\n'
+                "export async function run(ids: string[]) {\n"
+                "  for (const id of ids) {\n"
+                "    await prisma.user.findUnique({ where: { id } });\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # Write baseline: must record N+1 (count=1) and NEVER record secrets!
+            rep_write = sig.run_ship_integrity_gate(
+                root,
+                skip_cve=True,
+                write_baseline=".shipgate-baseline.json",
+                emit_output=False,
+            )
+            self.assertFalse(rep_write["passed"])  # Secret still fails!
+            b_json = json.loads(
+                (root / ".shipgate-baseline.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(len(b_json["entries"]), 1)
+
+            # Remove secret, shift N+1 query down by 10 lines -> baseline still suppresses it!
+            padding = "\n" * 10
+            (src / "svc.ts").write_text(
+                padding
+                + "export async function run(ids: string[]) {\n"
+                "  for (const id of ids) {\n"
+                "    await prisma.user.findUnique({ where: { id } });\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            rep_clean = sig.run_ship_integrity_gate(
+                root,
+                skip_cve=True,
+                strict=True,
+                baseline_file=".shipgate-baseline.json",
+                emit_output=False,
+            )
+            self.assertTrue(rep_clean["passed"])
+            self.assertEqual(rep_clean["baseline"]["suppressed_count"], 1)
+            self.assertEqual(rep_clean["baseline"]["stale_count"], 0)
+
+            # Add a 2nd identical N+1 query in the same file -> quota=1 catches the 2nd one!
+            (src / "svc.ts").write_text(
+                "export async function run(ids: string[]) {\n"
+                "  for (const id of ids) {\n"
+                "    await prisma.user.findUnique({ where: { id } });\n"
+                "  }\n"
+                "  for (const id of ids) {\n"
+                "    await prisma.user.findUnique({ where: { id } });\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            rep_second = sig.run_ship_integrity_gate(
+                root,
+                skip_cve=True,
+                strict=True,
+                baseline_file=".shipgate-baseline.json",
+                emit_output=False,
+            )
+            self.assertFalse(rep_second["passed"])
+            self.assertEqual(rep_second["checks"]["db_n_plus_one"]["count"], 1)
+
+            # Tampering baseline to add "secrets" must fail with ConfigError
+            b_json["entries"]["bad"] = {"check": "secrets", "file": "a.ts", "count": 1}
+            (root / ".shipgate-baseline.json").write_text(
+                json.dumps(b_json), encoding="utf-8"
+            )
+            with self.assertRaises(sig.ConfigError):
+                sig.run_ship_integrity_gate(
+                    root,
+                    skip_cve=True,
+                    baseline_file=".shipgate-baseline.json",
+                    emit_output=False,
+                )
+
+    def test_v2_sarif_2_1_0_schema_posix_uris_and_cve_lockfile_anchor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "package.json").write_text("{}", encoding="utf-8")
+            (root / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+            pub = root / "public"
+            pub.mkdir()
+            (pub / "huge.png").write_bytes(b"x" * (600 * 1024))
+
+            buf = io.StringIO()
+            with patch.object(
+                sig,
+                "run_dependency_cve_audit",
+                return_value=("FAIL", "1 critical CVE"),
+            ), redirect_stdout(buf):
+                code = sig.main(["--cwd", str(root), "--format", "sarif"])
+            self.assertEqual(code, 1)
+
+            sarif = json.loads(buf.getvalue())
+            self.assertEqual(sarif["version"], "2.1.0")
+            run0 = sarif["runs"][0]
+            rule_ids = {r["id"] for r in run0["tool"]["driver"]["rules"]}
+            self.assertEqual(len(rule_ids), 8)
+            self.assertGreaterEqual(len(run0["results"]), 2)
+
+            for res in run0["results"]:
+                self.assertIn(res["ruleId"], rule_ids)
+                loc = res["locations"][0]["physicalLocation"]
+                uri = loc["artifactLocation"]["uri"]
+                self.assertFalse(uri.startswith(("/", "./")))
+                self.assertNotIn("\\", uri)
+                self.assertGreaterEqual(loc["region"]["startLine"], 1)
+                self.assertNotIn("snippet", loc["region"])
+
+    def test_v2_install_hook_portability_idempotency_and_cli_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+
+            with redirect_stdout(io.StringIO()):
+                c1 = sig.main(["--cwd", str(root), "--install-hook"])
+                c2 = sig.main(["--cwd", str(root), "--install-hook"])
+            self.assertEqual(c1, 0)
+            self.assertEqual(c2, 0)
+
+            hook_path = root / ".git" / "hooks" / "pre-commit"
+            self.assertTrue(hook_path.is_file())
+            raw_bytes = hook_path.read_bytes()
+            self.assertNotIn(b"\r\n", raw_bytes)
+            hook_txt = raw_bytes.decode("utf-8")
+            # Must remain idempotent (1 block only) and contain zero machine-specific paths
+            self.assertEqual(hook_txt.count("# >>> ship-integrity-gate >>>"), 1)
+            self.assertNotIn(str(root), hook_txt)
+            self.assertIn("--staged --skip-cve", hook_txt)
+
+            # Husky support + --pre-push
+            (root / ".husky").mkdir()
+            with redirect_stdout(io.StringIO()):
+                c3 = sig.main(["--cwd", str(root), "--install-hook", "--pre-push"])
+            self.assertEqual(c3, 0)
+            self.assertTrue((root / ".husky" / "pre-push").is_file())
+
+            # Mutual-exclusivity checks (exit code 2)
+            for bad_args in (
+                ["--cwd", str(root), "--staged", "--diff-only"],
+                ["--cwd", str(root), "--staged", "--base", "HEAD"],
+                ["--cwd", str(root), "--init", "--install-hook"],
+                ["--cwd", str(root), "--delegate-rsi", "--staged"],
+                ["--cwd", str(root), "--force"],
+                ["--cwd", str(root), "--pre-push"],
+            ):
+                with redirect_stderr(io.StringIO()):
+                    self.assertEqual(sig.main(bad_args), 2, f"Expected exit 2 for {bad_args}")
 
 
 if __name__ == "__main__":

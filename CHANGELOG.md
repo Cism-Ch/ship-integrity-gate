@@ -5,17 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-04
+
+### Added
+
+- **Hybrid Multi-Ecosystem CVE Engine (`gate_osv.py`)**: stdlib `urllib.request` batch client for **OSV.dev** supporting `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`, `poetry.lock`, `requirements.txt`, `Cargo.lock`, and `go.mod` with pure-Python CVSS v3.0/v3.1 vector scoring, `next_page_token` pagination, and `--cve-engine {auto,osv,pm}` prod-only fallback.
+- **Secret Shield v2**: immediate collection-time secret redaction (`redact_secret_sample`) preventing raw secret exfiltration across JSON/SARIF/CI, Shannon entropy detection (`entropyThreshold`), staged `.env*` detection, and 13+ credential patterns (Stripe, GitHub fine-grained PAT, Supabase, Resend, Google API, Upstash/QStash, Redis/DB URIs).
+- **Staged Git Index Mode (`--staged`)**: unified `RepoReader` batch-loading staged blobs via `git ls-files --stage -z` + `git cat-file --batch` across Checks 2–8 for sub-second, working-tree-isolated `pre-commit` hooks.
+- **Check 6 — Server & Webhook Security (`serverSecurity`)**: detects `"use client"` imports of server-only modules, audits `"use server"` exported functions **individually** for both authentication guards and input schema validation, and flags webhook routes missing cryptographic signature verification.
+- **Check 7 — DB Migrations & Supabase RLS Shield (`dbMigrations`)**: flags destructive/locking SQL statements (`DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `ADD COLUMN ... NOT NULL` without `DEFAULT`) and resolves `supabase/migrations/*.sql` chronologically to detect `public` tables missing `ENABLE ROW LEVEL SECURITY`.
+- **Check 8 — Environment Variable Sync (`envSync`)**: cross-checks `process.env.*`, `import.meta.env.*`, and typed `env.*` references in `src/` against `.env.example`/`.sample`/`.template`/`.schema` and `src/env.ts` (strictly read-only).
+- **UI LCP Static Hints**: inspects modified Next.js `page.{tsx,jsx}` routes for raw `<img>` tags and `export const dynamic = "force-dynamic"`.
+- **SARIF 2.1.0 Formatter (`--format sarif`)**: native GitHub Code Scanning integration with guaranteed repo-relative POSIX URIs and zero raw secret snippets.
+- **Count-Aware Baseline Mode (`gate_baseline.py`)**: `--write-baseline` and `--baseline` with line-resilient SHA-256 fingerprints, multiplicity quotas, full-scan-only stale tracking, and strict exclusion of `cves`/`secrets`.
+- **DX Scaffolding (`gate_scaffold.py`)**: `--init [--force]` strict JSON config generator and `--install-hook [--pre-push]` portable, worktree-safe Git/Husky hook installer.
+- **Parallel Execution & Packaging**: concurrent CVE + static check execution via `ThreadPoolExecutor`, root Composite GitHub Action (`action.yml`), and zero-dependency `pyproject.toml` (`ship-integrity-gate` CLI entrypoint).
+
+### Changed
+
+- **DB N+1 Guard (`dbNPlusOne`)**: replaced scalar brace counter and 40-line cap with an unbounded loop brace stack reporting **all** sequential queries per loop, and added Drizzle (`db.select/insert/update/delete/query`), `$queryRaw`, `fetch`, and `resend.emails.send` detection.
+
 ## [1.0.0] - 2026-12-04
 
 ### Added
 
 - Standalone, zero-dependency Python CLI (`ship_integrity_gate.py`) packaged as an Agent Skill under `.agents/skills/ship-integrity-gate/`.
-- **Dependency CVE Audit**: auto-detects `pnpm`, `bun`, `yarn` (v1 Classic & v2+ Berry), and `npm` lockfiles to audit production `high`/`critical` advisories (always runs full-repo).
-- **Secret & Tracked `.env` Shield**: detects tracked `.env*` files (excluding `.example`/`.sample`/`.template`) and exposed secrets/credentials; intentionally non-bypassable via inline comments.
-- **Public Assets Check**: flags media files in `public/` exceeding the configurable threshold (default `500 KB`).
-- **Multi-ORM DB N+1 Guard**: brace-aware static scan of `src/` for awaited DB queries (`prisma.*`, `db.*`, `supabase.from(...)`, Mongoose async calls) inside sequential loops, with `// ship-gate-ignore` support.
-- **UI LCP Advisory**: lists modified or untracked `src/app/**/page.{tsx,jsx}` and `app/**/page.{tsx,jsx}` pages via Git.
-- Configuration via `.shipgate.json` with strict schema validation and cross-platform POSIX glob support.
-- Output formatters: `text`, `json`, `markdown`, and `github` (GitHub Actions annotations).
-- `--diff-only`, `--base <ref>`, `--strict`, `--skip-cve`, and `--delegate-rsi` CLI flags.
-- Offline unit test suite (`test_ship_integrity_gate.py`) and GitHub Actions CI workflow.
+- Initial 5 checks: Dependency CVEs, Secret & Tracked `.env` Shield, Public Assets, Multi-ORM DB N+1 Guard, and UI LCP Advisory.
+- `.shipgate.json` validation, `--diff-only` / `--base`, `text` / `json` / `markdown` / `github` formatters, and unit test suite.
