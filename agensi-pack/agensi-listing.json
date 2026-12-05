@@ -1,5 +1,5 @@
 {
-  "name": "Pre-Release Security & Database Integrity Gate",
+  "name": "Pre-Release Security & Review Integrity Gate",
   "version": "2.0.0",
   "pricing_type": "free",
   "summary": "Audits your codebase before every commit or release for vulnerable packages, leaked secrets, slow database loops, unguarded server actions, and risky migrations.",
@@ -38,7 +38,7 @@
     }
   ],
   "description": "Ship Integrity Gate runs **8 deterministic pre-release checks** in parallel using only the Python standard library — no packages to install, no API keys required, and no third-party SaaS account.\n\nWhile compilers and linters catch syntax and type bugs, production incidents usually come from blind spots right before shipping: a newly disclosed CVE in a lockfile, an accidentally staged `.env` file or live Stripe key, a 2 MB PNG in `public/`, a sequential database query inside a `for` loop, an unprotected Server Action, a webhook missing signature verification, a destructive SQL migration, or a missing Supabase Row Level Security rule.\n\n### What You Get\n- **Zero-exfiltration secret protection**: detects 13+ provider key formats, tracked or staged `.env` files, and high-entropy secrets, masking every detected value immediately so raw credentials never appear in reports.\n- **Multi-ecosystem vulnerability checks**: audits production dependencies across Node (`pnpm`, `npm`, `yarn`, `bun`), Python (`uv`, `poetry`, `requirements.txt`), Rust (`Cargo.lock`), and Go (`go.mod`).\n- **Full-stack database & server guards**: catches N+1 queries across Prisma, Drizzle, Supabase, Mongoose, `fetch`, and Resend; audits Server Actions function by function; verifies webhook handlers; checks destructive SQL and chronological Supabase RLS; and verifies `.env.example` / `src/env.ts` sync.\n- **Instant adoption on existing repos**: run `--staged` on pre-commit, `--base origin/main` on pull requests, or snapshot legacy warnings with `--write-baseline` (secrets and CVEs can never be baselined).",
-  "technical_details": "Built in 100% Python 3.10+ standard library (zero third-party dependencies) across 8 modular scripts executed from a temporary folder against any target repository via --cwd. Uses ThreadPoolExecutor to run the hybrid OSV.dev batch API (with pure-Python CVSS v3.0/v3.1 vector math and local package-manager CLI fallback) concurrently with 7 read-only static analyzers. Supports WorkspaceReader (full-repo or --diff-only/--base) and StagedIndexReader (single batched git ls-files --stage + git cat-file --batch call for --staged). Reads source code, lockfiles, public/ assets, SQL migrations, and .env templates read-only; optional write flags (--init, --write-baseline, --install-hook) only write when explicitly invoked. Outputs text, json, markdown, github annotations, or SARIF 2.1.0.",
+  "technical_details": "Built in 100% Python 3.10+ standard library (zero third-party dependencies) across 8 modular scripts executed from a temporary folder against any target repository via --cwd. Uses ThreadPoolExecutor to run the hybrid OSV vulnerability batch API (with pure-Python CVSS v3.0/v3.1 vector math and local package-manager CLI fallback) concurrently with 7 read-only static analyzers. Supports WorkspaceReader (full-repo or --diff-only/--base) and StagedIndexReader (single batched git ls-files --stage + git cat-file --batch call for --staged). Reads source code, lockfiles, public/ assets, SQL migrations, and .env templates read-only; optional write flags (--init, --write-baseline, --install-hook) only write when explicitly invoked. Outputs text, json, markdown, github annotations, or SARIF 2.1.0.",
   "tags": [
     "security",
     "code-quality-review",
@@ -65,7 +65,7 @@
   "optional_requirements": [
     "Node.js / pnpm / yarn / bun"
   ],
-  "requirement_note": "Works on Linux, macOS, and Windows with Python 3.10+ and Git. Local package managers are optional because the hybrid CVE engine can query OSV.dev directly; use --skip-cve for completely offline audits.",
+  "requirement_note": "Works on Linux, macOS, and Windows with Python 3.10+ and Git. Local package managers are optional because the hybrid CVE engine can query the OSV advisory API directly; use --skip-cve for completely offline audits.",
   "compatibility_note": "Compatible with any AI coding agent that can run local Python commands in a terminal (Antigravity, Claude Code, Cursor, Codex, and Windsurf).",
   "permissions": {
     "tools": [
@@ -83,7 +83,7 @@
     "hosts": [
       "api.osv.dev"
     ],
-    "notes": "No API keys are required. Network access is used solely to query api.osv.dev (or the local package manager registry) for production dependency CVEs and can be disabled with --skip-cve. All detected secret values are redacted immediately and never leave your machine."
+    "notes": "No API keys are required. Network access is used solely to query the OSV vulnerability API (or the local package manager registry) for production dependency CVEs and can be disabled with --skip-cve. All detected secret values are redacted immediately and never leave your machine."
   },
   "use_cases": [
     "Run a fast pre-commit audit on staged Git changes before committing code",
@@ -98,7 +98,7 @@
   "faq": [
     {
       "question": "Does this skill send my source code or secrets to any external server?",
-      "answer": "No. All 7 static checks run 100% locally on your machine. Only package names and versions from lockfiles are sent to api.osv.dev during the CVE check, and you can disable even that with --skip-cve. Any secret detected locally is immediately masked before output."
+      "answer": "No. All 7 static checks run 100% locally on your machine. Only package names and versions from lockfiles are sent to the OSV advisory API during the CVE check, and you can disable even that with --skip-cve. Any secret detected locally is immediately masked before output."
     },
     {
       "question": "Can I use it on an existing repository that already has legacy warnings?",
