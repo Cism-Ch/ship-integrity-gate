@@ -28,6 +28,7 @@ ELIGIBLE_BASELINE_CHECKS = (
     "server_security",
     "db_migrations",
     "env_sync",
+    "runtime_hardening",
 )
 
 
@@ -73,9 +74,12 @@ def canonicalize_finding(
                 "",
             )
 
-    if check_key in ("server_security", "db_migrations", "env_sync") and isinstance(
-        item, dict
-    ):
+    if check_key in (
+        "server_security",
+        "db_migrations",
+        "env_sync",
+        "runtime_hardening",
+    ) and isinstance(item, dict):
         return (
             check_key,
             normalize_rel_posix(str(item.get("file", ""))),

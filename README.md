@@ -1,8 +1,8 @@
-# Ship Integrity Gate (v2.1.0)
+# Ship Integrity Gate (v2.2.0)
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#installation)
-[![Agent Skill](https://img.shields.io/badge/agent--skill-v2.1.0-purple.svg)](.agents/skills/ship-integrity-gate/SKILL.md)
+[![Agent Skill](https://img.shields.io/badge/agent--skill-v2.2.0-purple.svg)](.agents/skills/ship-integrity-gate/SKILL.md)
 [![SARIF 2.1.0](https://img.shields.io/badge/SARIF-2.1.0-informational.svg)](#sarif-210--github-code-scanning)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Created by Ismael Chonfoungo Coulibaly](https://img.shields.io/badge/author-Ismael%20Chonfoungo%20Coulibaly-orange.svg)](#author)
@@ -52,6 +52,9 @@ Modern full-stack teams—especially when building at high velocity with AI codi
 6. **Unguarded Server Actions & Webhooks**: `"use server"` mutations missing authentication or Zod input validation, `"use client"` components importing server-only DB clients, or webhook endpoints missing signature verification.
 7. **Dangerous SQL migrations & missing RLS**: Zero-downtime killers (`DROP COLUMN`, `ADD COLUMN ... NOT NULL` without `DEFAULT`) or new Supabase `public` tables created without `ENABLE ROW LEVEL SECURITY`.
 8. **Undocumented environment variables**: New `process.env.XYZ` references added in `src/` without updating `.env.example` or `src/env.ts`, causing silent startup crashes in production.
+9. **Runtime anti-patterns, missing HTTP security headers & perimeter gaps**: `eval()`/`new Function()`, unsanitized `dangerouslySetInnerHTML`, personal host path leaks, missing `next.config.*` security headers, unbounded DB pools, or WAF matchers excluding `/api`.
+
+> **Modular Security Ruleset**: All rules are also documented as generic, portable `<= 80`-line category molds under [`.agents/skills/ship-integrity-gate/references/security-ruleset.md`](.agents/skills/ship-integrity-gate/references/security-ruleset.md).
 
 ---
 
