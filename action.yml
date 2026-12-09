@@ -1,6 +1,6 @@
 name: "Ship Integrity Gate"
 description: "Zero-dependency pre-release security & performance gate (CVEs, Secrets, Public Assets, N+1, LCP, Server Actions/Webhooks, DB Migrations/RLS, Env Sync)"
-author: "Ismael Chonfoungo Coulibaly"
+author: "Cism-Ch"
 
 branding:
   icon: "shield"

@@ -629,15 +629,27 @@ def _get_osv_cache_path(deps: list[PackageDep]) -> Path:
     return cache_dir / f"osv_{digest}.json"
 
 
-def _read_osv_cache(cache_path: Path, ttl_sec: float = OSV_CACHE_TTL_SEC) -> list[dict[str, Any]] | None:
+def _read_osv_cache(
+    cache_path: Path, ttl_sec: float = OSV_CACHE_TTL_SEC
+) -> list[dict[str, Any]] | None:
     try:
         if not cache_path.is_file():
             return None
-        age = time.time() - cache_path.stat().st_mtime
-        if age < 0 or age > ttl_sec:
-            return None
         data = json.loads(cache_path.read_text(encoding="utf-8"))
+        now = time.time()
+        if (
+            isinstance(data, dict)
+            and isinstance(data.get("findings"), list)
+            and isinstance(data.get("written_at"), (int, float))
+        ):
+            age = now - float(data["written_at"])
+            if age < -5.0 or age > ttl_sec:
+                return None
+            return data["findings"]
         if isinstance(data, list):
+            age = now - cache_path.stat().st_mtime
+            if age < -5.0 or age > ttl_sec:
+                return None
             return data
     except Exception:
         return None
@@ -647,7 +659,8 @@ def _read_osv_cache(cache_path: Path, ttl_sec: float = OSV_CACHE_TTL_SEC) -> lis
 def _write_osv_cache(cache_path: Path, findings: list[dict[str, Any]]) -> None:
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(json.dumps(findings), encoding="utf-8")
+        payload = {"written_at": time.time(), "findings": findings}
+        cache_path.write_text(json.dumps(payload), encoding="utf-8")
     except OSError:
         pass
 

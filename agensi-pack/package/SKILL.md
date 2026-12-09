@@ -144,4 +144,4 @@ For `.shipgate.json` schema, baseline rules, and CI integration snippets, read
 
 ## Author
 
-Created by **Ismael Chonfoungo Coulibaly** — MIT License.
+Created by **Cism-Ch** — MIT License.
