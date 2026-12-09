@@ -699,7 +699,9 @@ class TestShipIntegrityGateV2(unittest.TestCase):
                 }
 
             with patch.object(gate_osv, "_http_json", side_effect=fake_http_json):
-                status, msg = sig.run_dependency_cve_audit(root, cve_engine="osv")
+                status, msg = sig.run_dependency_cve_audit(
+                    root, cve_engine="osv", use_cache=False
+                )
                 self.assertEqual(status, "FAIL")
                 self.assertIn("GHSA-test-high", msg)
                 self.assertGreaterEqual(len(calls), 3)
@@ -1067,6 +1069,247 @@ class TestShipIntegrityGateV2(unittest.TestCase):
             ):
                 with redirect_stderr(io.StringIO()):
                     self.assertEqual(sig.main(bad_args), 2, f"Expected exit 2 for {bad_args}")
+
+
+class TestShipIntegrityGateV21(unittest.TestCase):
+    """Tests for v2.1.0: monorepo workspaces, multiline TS/SQL/comments, API routes & OSV cache."""
+
+    def test_v21_monorepo_auto_discovery_scans_apps_and_packages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+
+            (root / "pnpm-workspace.yaml").write_text(
+                "packages:\n  - 'apps/*'\n  - 'packages/*'\n", encoding="utf-8"
+            )
+            # Oversized asset under apps/web/public
+            web_pub = root / "apps" / "web" / "public"
+            web_pub.mkdir(parents=True)
+            (web_pub / "hero.png").write_bytes(b"x" * (600 * 1024))
+
+            # N+1 loop under apps/web/src
+            web_src = root / "apps" / "web" / "src"
+            web_src.mkdir(parents=True)
+            (web_src / "sync.ts").write_text(
+                "export async function run(ids: string[]) {\n"
+                "  for (const id of ids) {\n"
+                "    await prisma.order.findUnique({ where: { id } });\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # Modified UI page under apps/web/app
+            web_page = root / "apps" / "web" / "app" / "pricing" / "page.tsx"
+            web_page.parent.mkdir(parents=True)
+            web_page.write_text(
+                'export default function P() { return <img src="/a.png" />; }\n',
+                encoding="utf-8",
+            )
+
+            # Supabase migration under packages/db/supabase/migrations
+            db_mig = root / "packages" / "db" / "supabase" / "migrations"
+            db_mig.mkdir(parents=True)
+            (db_mig / "001_init.sql").write_text(
+                "CREATE TABLE public.tenants (id uuid PRIMARY KEY);\n",
+                encoding="utf-8",
+            )
+
+            # Env template under apps/web/.env.example
+            (root / "apps" / "web" / ".env.example").write_text(
+                "DATABASE_URL=\n", encoding="utf-8"
+            )
+            (web_src / "cfg.ts").write_text(
+                "export const K = process.env.UNLISTED_MONOREPO_KEY;\n",
+                encoding="utf-8",
+            )
+
+            rep = sig.run_ship_integrity_gate(
+                root, skip_cve=True, emit_output=False
+            )
+            self.assertIn("apps/web", rep["workspaces"])
+            self.assertIn("packages/db", rep["workspaces"])
+            self.assertEqual(rep["checks"]["public_assets"]["count"], 1)
+            self.assertEqual(rep["checks"]["db_n_plus_one"]["count"], 1)
+            self.assertEqual(
+                rep["checks"]["ui_lcp_advisory"]["pages"],
+                ["apps/web/app/pricing/page.tsx"],
+            )
+            self.assertEqual(rep["checks"]["db_migrations"]["count"], 1)
+            self.assertEqual(rep["checks"]["env_sync"]["count"], 1)
+
+    def test_v21_multiline_server_actions_and_mutating_api_routes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Multi-line Prettier-formatted Server Action
+            actions = root / "src" / "app" / "actions" / "checkout.ts"
+            actions.parent.mkdir(parents=True)
+            actions.write_text(
+                '"use server";\n'
+                "export async function createCheckout(\n"
+                "  prevState: { error?: string },\n"
+                "  formData: FormData,\n"
+                ") {\n"
+                "  return { ok: true };\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # Mutating API route without Auth or Zod validation
+            api_route = root / "src" / "app" / "api" / "orders" / "route.ts"
+            api_route.parent.mkdir(parents=True)
+            api_route.write_text(
+                "export async function GET() { return Response.json([]); }\n"
+                "export async function POST(\n"
+                "  req: Request,\n"
+                ") {\n"
+                "  const body = await req.json();\n"
+                "  return Response.json(body);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # Public health route must be skipped
+            health_route = root / "src" / "app" / "api" / "health" / "route.ts"
+            health_route.parent.mkdir(parents=True)
+            health_route.write_text(
+                "export async function POST() { return Response.json({ ok: true }); }\n",
+                encoding="utf-8",
+            )
+
+            hits = sig.audit_server_security(root)
+            rules_targets = {(h["rule"], h["target"]) for h in hits}
+            self.assertIn(("server-action-missing-auth", "createCheckout"), rules_targets)
+            self.assertIn(
+                ("server-action-missing-validation", "createCheckout"), rules_targets
+            )
+            self.assertIn(
+                ("api-route-missing-auth", "src/app/api/orders/route.ts:POST"),
+                rules_targets,
+            )
+            self.assertIn(
+                ("api-route-missing-validation", "src/app/api/orders/route.ts:POST"),
+                rules_targets,
+            )
+            self.assertEqual(len(hits), 4)
+
+    def test_v21_multiline_sql_statements_not_null_and_rls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            supa = root / "supabase" / "migrations"
+            supa.mkdir(parents=True)
+            (supa / "001_multiline.sql").write_text(
+                "/* Multi-line block comment with DROP TABLE ignored */\n"
+                "CREATE TABLE public.orders (\n"
+                "  id uuid PRIMARY KEY\n"
+                ");\n"
+                "ALTER TABLE public.orders\n"
+                "  ENABLE ROW LEVEL SECURITY;\n"
+                'ALTER TABLE "public"."orders"\n'
+                '  ADD COLUMN "tenant_id" uuid NOT NULL;\n',
+                encoding="utf-8",
+            )
+
+            hits = sig.audit_db_migrations(root)
+            rules = [h["rule"] for h in hits]
+            # Multi-line RLS must NOT false-positive; multi-line NOT NULL MUST be caught!
+            self.assertNotIn("supabase-missing-rls", rules)
+            self.assertNotIn("destructive-sql", rules)
+            self.assertEqual(rules, ["add-not-null-without-default"])
+
+    def test_v21_multiline_block_comments_ignored_in_n_plus_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+            (src / "commented.ts").write_text(
+                "/*\n"
+                "for (const id of ids) {\n"
+                "  await prisma.user.findUnique({ where: { id } });\n"
+                "}\n"
+                "*/\n"
+                "export async function clean() {\n"
+                "  return await prisma.user.findMany();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            hits = sig.audit_n_plus_one_queries(root)
+            self.assertEqual(hits, [])
+
+    def test_v21_osv_fixed_version_extraction_and_ttl_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "package-lock.json").write_text(
+                json.dumps(
+                    {
+                        "lockfileVersion": 3,
+                        "packages": {
+                            "": {"name": "demo", "version": "1.0.0"},
+                            "node_modules/next": {"version": "15.0.0"},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            deps, _ = gate_osv.collect_lockfile_dependencies(root)
+            cache_file = gate_osv._get_osv_cache_path(deps)
+            if cache_file.exists():
+                cache_file.unlink()
+
+            call_count = 0
+
+            def fake_http(url: str, *, payload=None, timeout=10.0):
+                nonlocal call_count
+                call_count += 1
+                if url.endswith("/querybatch"):
+                    return {"results": [{"vulns": [{"id": "GHSA-fix-demo"}]}]}
+                return {
+                    "id": "GHSA-fix-demo",
+                    "summary": "Cache poisoning",
+                    "database_specific": {"severity": "HIGH"},
+                    "affected": [
+                        {
+                            "package": {"name": "next", "ecosystem": "npm"},
+                            "ranges": [
+                                {
+                                    "type": "SEMVER",
+                                    "events": [
+                                        {"introduced": "15.0.0"},
+                                        {"fixed": "15.0.4"},
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+
+            try:
+                with patch.object(gate_osv, "_http_json", side_effect=fake_http):
+                    detail: dict[str, Any] = {}
+                    st1, msg1 = sig.run_dependency_cve_audit(
+                        root, cve_engine="osv", use_cache=True, detail_out=detail
+                    )
+                    self.assertEqual(st1, "FAIL")
+                    self.assertIn(">=15.0.4", msg1)
+                    self.assertEqual(detail["items"][0]["fixed"], "15.0.4")
+                    first_calls = call_count
+
+                    # 2nd call with use_cache=True must hit local TTL cache (0 HTTP calls!)
+                    st2, msg2 = sig.run_dependency_cve_audit(
+                        root, cve_engine="osv", use_cache=True
+                    )
+                    self.assertEqual(st2, "FAIL")
+                    self.assertEqual(call_count, first_calls)
+                    self.assertIn(">=15.0.4", msg2)
+
+                    # 3rd call with use_cache=False (--no-cache) must re-query OSV
+                    sig.run_dependency_cve_audit(
+                        root, cve_engine="osv", use_cache=False
+                    )
+                    self.assertGreater(call_count, first_calls)
+            finally:
+                if cache_file.exists():
+                    cache_file.unlink()
 
 
 if __name__ == "__main__":

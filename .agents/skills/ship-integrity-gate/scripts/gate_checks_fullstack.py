@@ -23,7 +23,9 @@ from gate_checks import (  # noqa: E402
     ALLOWED_ENV_TEMPLATES,
     CODE_EXTENSIONS,
     IGNORE_MARKER,
+    _join_ws_subdir,
     _strip_code_strings_and_comments,
+    strip_multiline_block_comments,
 )
 from gate_config import RepoReader, compile_posix_glob  # noqa: E402
 
@@ -34,8 +36,20 @@ SERVER_ONLY_IMPORT_RE = re.compile(
     r"""^\s*import\s+(?!type\b)[^;]*?\bfrom\s+['"](@prisma/client|@/lib/prisma|@/server(?:/[^'"]*)?|drizzle-orm(?:/[^'"]*)?|next/headers|server-only|node:(?:fs|crypto|child_process)|fs|child_process)['"]"""
 )
 
-EXPORTED_ASYNC_FN_RE = re.compile(
-    r"^\s*export\s+(?:async\s+function\s+([A-Za-z0-9_]+)\s*\(([^)]*)\)|const\s+([A-Za-z0-9_]+)\s*=\s*async\s*\(([^)]*)\)\s*=>)"
+# Matches single-line AND multi-line exported async function / arrow declarations
+EXPORTED_ASYNC_FN_START_RE = re.compile(
+    r"^\s*export\s+(?:async\s+function\s+([A-Za-z0-9_]+)\s*(?:<[^>]*>)?\s*\(|const\s+([A-Za-z0-9_]+)\s*=\s*async\s*(?:<[^>]*>)?\s*\()"
+)
+
+API_ROUTE_GLOB = compile_posix_glob("**/api/**/route.*")
+API_PUBLIC_SKIP_GLOBS = [
+    compile_posix_glob("**/api/auth/**/route.*"),
+    compile_posix_glob("**/api/health/**/route.*"),
+    compile_posix_glob("**/api/health/route.*"),
+]
+MUTATING_HTTP_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+REQUEST_BODY_READ_RE = re.compile(
+    r"\.(?:json|formData|text)\s*\("
 )
 
 AUTH_GUARD_RE = re.compile(
@@ -149,56 +163,86 @@ def _has_module_directive(lines: list[str], directive_re: re.Pattern[str]) -> bo
 
 
 def _extract_exported_async_functions(
-    lines: list[str],
+    raw_lines: list[str], cleaned_lines: list[str]
 ) -> list[dict[str, Any]]:
     """
-    Extracts individual exported async function blocks using a brace stack so
-    each Server Action in a file is audited independently for Auth and Validation.
+    Extracts individual exported async function blocks using paren + brace stacks so
+    both single-line and multi-line TypeScript Server Actions / API Route Handlers
+    are audited independently for Auth and Validation.
     """
     functions: list[dict[str, Any]] = []
-    n = len(lines)
+    n = len(cleaned_lines)
     i = 0
 
     while i < n:
-        line = lines[i]
-        m = EXPORTED_ASYNC_FN_RE.match(line)
+        line = cleaned_lines[i]
+        m = EXPORTED_ASYNC_FN_START_RE.match(line)
         if not m:
             i += 1
             continue
 
-        fn_name = m.group(1) or m.group(3) or "anonymous"
-        raw_params = (m.group(2) if m.group(1) else m.group(4)) or ""
+        fn_name = m.group(1) or m.group(2) or "anonymous"
         start_line = i + 1
-        prev_line = lines[i - 1] if i >= 1 else ""
+        prev_line = raw_lines[i - 1] if i >= 1 else ""
 
-        # Handle multi-line parameter lists if ')' was not on the first line cleanly
+        # Accumulate parameter list across multiple lines until matching ')'
+        param_chars: list[str] = []
+        paren_depth = 1
+        sig_end_idx = i
+        col = m.end()
+        j = i
+        while j < n and paren_depth > 0:
+            cur_clean = _strip_code_strings_and_comments(cleaned_lines[j])
+            while col < len(cur_clean) and paren_depth > 0:
+                ch = cur_clean[col]
+                if ch == "(":
+                    paren_depth += 1
+                    param_chars.append(ch)
+                elif ch == ")":
+                    paren_depth -= 1
+                    if paren_depth > 0:
+                        param_chars.append(ch)
+                else:
+                    param_chars.append(ch)
+                col += 1
+            sig_end_idx = j
+            if paren_depth > 0:
+                param_chars.append(" ")
+                j += 1
+                col = 0
+
+        # Track function body braces starting from sig_end_idx
         depth = 0
         opened = False
-        body_lines: list[str] = []
-        j = i
-        while j < n:
-            cur = lines[j]
-            body_lines.append(cur)
-            clean = _strip_code_strings_and_comments(cur)
-            opens = clean.count("{")
-            closes = clean.count("}")
+        raw_body_lines: list[str] = raw_lines[i:sig_end_idx]
+        clean_body_lines: list[str] = cleaned_lines[i:sig_end_idx]
+        k = sig_end_idx
+        while k < n:
+            raw_body_lines.append(raw_lines[k])
+            clean_body_lines.append(cleaned_lines[k])
+            cur_code = _strip_code_strings_and_comments(cleaned_lines[k])
+            if k == sig_end_idx:
+                cur_code = cur_code[col:]
+            opens = cur_code.count("{")
+            closes = cur_code.count("}")
             if opens > 0:
                 opened = True
             depth += opens - closes
             if opened and depth <= 0:
                 break
-            j += 1
+            k += 1
 
         functions.append(
             {
                 "name": fn_name,
-                "params": raw_params.strip(),
+                "params": "".join(param_chars).strip(),
                 "line": start_line,
                 "prev_line": prev_line,
-                "body": "\n".join(body_lines),
+                "raw_body": "\n".join(raw_body_lines),
+                "body": "\n".join(clean_body_lines),
             }
         )
-        i = max(i + 1, j + 1)
+        i = max(i + 1, k + 1)
 
     return functions
 
@@ -209,37 +253,43 @@ def audit_server_security(
     diff_files: set[str] | None = None,
     *,
     reader: RepoReader | None = None,
+    workspace_roots: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Check 6 — Audits Next.js / Full-Stack server boundaries, Server Actions, and Webhooks:
+    Check 6 — Audits Next.js / Full-Stack server boundaries, Server Actions, Webhooks & API routes:
       1. 'use client' importing server-only DB/auth modules (non-bypassable inline).
-      2. Per-function 'use server' checks for both Auth guard AND Input Validation.
+      2. Per-function 'use server' checks (single & multi-line) for Auth guard AND Input Validation.
       3. Webhook route handlers missing cryptographic signature verification.
+      4. Mutating API Route Handlers (POST/PUT/PATCH/DELETE) missing Auth or body validation.
     """
     active_reader = reader or RepoReader(root_dir, staged=False)
     patterns = ignore_patterns or []
+    roots = workspace_roots if workspace_roots is not None else [""]
 
     candidates_set: set[str] = set()
-    for sub in ("src", "app"):
-        candidates_set.update(
-            active_reader.list_files(
-                sub,
-                allowed_extensions=CODE_EXTENSIONS,
-                ignore_patterns=patterns,
-                diff_files=diff_files,
+    for ws in roots:
+        for sub in ("src", "app"):
+            candidates_set.update(
+                active_reader.list_files(
+                    _join_ws_subdir(ws, sub),
+                    allowed_extensions=CODE_EXTENSIONS,
+                    ignore_patterns=patterns,
+                    diff_files=diff_files,
+                )
             )
-        )
 
     findings: list[dict[str, Any]] = []
     for rel in sorted(candidates_set):
         content = active_reader.read_text(rel)
         if not content:
             continue
-        lines = content.splitlines()
+        raw_lines = content.splitlines()
+        cleaned_lines = strip_multiline_block_comments(raw_lines)
+        cleaned_content = "\n".join(cleaned_lines)
 
         # 6.1 Client/Server boundary leak
-        if _has_module_directive(lines, USE_CLIENT_DIRECTIVE_RE):
-            for idx, line in enumerate(lines, start=1):
+        if _has_module_directive(raw_lines, USE_CLIENT_DIRECTIVE_RE):
+            for idx, line in enumerate(cleaned_lines, start=1):
                 imp_m = SERVER_ONLY_IMPORT_RE.match(line)
                 if imp_m:
                     mod_name = imp_m.group(1)
@@ -254,17 +304,20 @@ def audit_server_security(
                     )
 
         # 6.2 Per-function 'use server' Auth & Validation checks
-        module_is_server = _has_module_directive(lines, USE_SERVER_DIRECTIVE_RE)
-        if module_is_server or "use server" in content:
-            for fn in _extract_exported_async_functions(lines):
+        module_is_server = _has_module_directive(raw_lines, USE_SERVER_DIRECTIVE_RE)
+        extracted_fns: list[dict[str, Any]] | None = None
+        if module_is_server or "use server" in cleaned_content:
+            extracted_fns = _extract_exported_async_functions(raw_lines, cleaned_lines)
+            for fn in extracted_fns:
                 body = fn["body"]
+                raw_body = fn["raw_body"]
                 inline_is_server = any(
                     USE_SERVER_DIRECTIVE_RE.match(bl) for bl in body.splitlines()[1:6]
                 )
                 if not (module_is_server or inline_is_server):
                     continue
 
-                if IGNORE_MARKER in fn["prev_line"] or IGNORE_MARKER in body:
+                if IGNORE_MARKER in fn["prev_line"] or IGNORE_MARKER in raw_body:
                     continue
 
                 has_auth = bool(AUTH_GUARD_RE.search(body))
@@ -296,8 +349,9 @@ def audit_server_security(
                     )
 
         # 6.3 Webhook signature verification check
-        if any(g.match(rel) is not None for g in WEBHOOK_PATH_GLOBS):
-            if not WEBHOOK_VERIFY_RE.search(content):
+        is_webhook = any(g.match(rel) is not None for g in WEBHOOK_PATH_GLOBS)
+        if is_webhook:
+            if not WEBHOOK_VERIFY_RE.search(cleaned_content):
                 findings.append(
                     {
                         "file": rel,
@@ -307,8 +361,132 @@ def audit_server_security(
                         "target": rel,
                     }
                 )
+            continue
+
+        # 6.4 Mutating API Route Handlers (POST/PUT/PATCH/DELETE) Auth + Body Validation
+        if API_ROUTE_GLOB.match(rel) is not None and not any(
+            g.match(rel) is not None for g in API_PUBLIC_SKIP_GLOBS
+        ):
+            fns = (
+                extracted_fns
+                if extracted_fns is not None
+                else _extract_exported_async_functions(raw_lines, cleaned_lines)
+            )
+            for fn in fns:
+                if fn["name"] not in MUTATING_HTTP_METHODS:
+                    continue
+                if IGNORE_MARKER in fn["prev_line"] or IGNORE_MARKER in fn["raw_body"]:
+                    continue
+                body = fn["body"]
+                if not AUTH_GUARD_RE.search(body):
+                    findings.append(
+                        {
+                            "file": rel,
+                            "line": fn["line"],
+                            "rule": "api-route-missing-auth",
+                            "message": f"API route handler '{fn['name']}' has no authentication/session guard.",
+                            "target": f"{rel}:{fn['name']}",
+                        }
+                    )
+                if REQUEST_BODY_READ_RE.search(body) and not INPUT_VALIDATION_RE.search(
+                    body
+                ):
+                    findings.append(
+                        {
+                            "file": rel,
+                            "line": fn["line"],
+                            "rule": "api-route-missing-validation",
+                            "message": f"API route handler '{fn['name']}' reads request body without schema validation (e.g. Zod).",
+                            "target": f"{rel}:{fn['name']}",
+                        }
+                    )
 
     return findings
+
+
+def _split_sql_statements(raw_lines: list[str]) -> list[tuple[int, str, bool]]:
+    """
+    Splits SQL content into complete `;`-terminated statements while stripping
+    `--` and `/* ... */` comments, preserving each statement's 1-based start line
+    and detecting `-- ship-gate-ignore` on the statement or preceding line.
+    """
+    statements: list[tuple[int, str, bool]] = []
+    in_block = False
+    cur_parts: list[str] = []
+    cur_start_line: int | None = None
+    cur_ignored = False
+
+    def _flush() -> None:
+        nonlocal cur_parts, cur_start_line, cur_ignored
+        stmt = " ".join(" ".join(cur_parts).split()).strip()
+        if stmt and cur_start_line is not None:
+            statements.append((cur_start_line, stmt, cur_ignored))
+        cur_parts = []
+        cur_start_line = None
+        cur_ignored = False
+
+    for idx, raw in enumerate(raw_lines, start=1):
+        prev_raw = raw_lines[idx - 2] if idx >= 2 else ""
+        line_has_ignore = (IGNORE_MARKER in raw) or (IGNORE_MARKER in prev_raw)
+
+        # Strip /* ... */ and -- comments on this line (respecting single quotes)
+        out: list[str] = []
+        in_sq = False
+        i = 0
+        n = len(raw)
+        while i < n:
+            ch = raw[i]
+            if in_block:
+                if ch == "*" and i + 1 < n and raw[i + 1] == "/":
+                    in_block = False
+                    i += 2
+                else:
+                    i += 1
+                continue
+            if in_sq:
+                out.append(ch)
+                if ch == "'" and i + 1 < n and raw[i + 1] == "'":
+                    out.append("'")
+                    i += 2
+                elif ch == "'":
+                    in_sq = False
+                    i += 1
+                else:
+                    i += 1
+                continue
+            if ch == "-" and i + 1 < n and raw[i + 1] == "-":
+                break
+            if ch == "/" and i + 1 < n and raw[i + 1] == "*":
+                in_block = True
+                i += 2
+                continue
+            if ch == "'":
+                in_sq = True
+                out.append(ch)
+                i += 1
+                continue
+            out.append(ch)
+            i += 1
+
+        clean_line = "".join(out).strip()
+        if not clean_line:
+            continue
+
+        # Split multiple statements on the same line by ';'
+        segments = clean_line.split(";")
+        for seg_idx, seg in enumerate(segments):
+            part = seg.strip()
+            if part:
+                if cur_start_line is None:
+                    cur_start_line = idx
+                if line_has_ignore:
+                    cur_ignored = True
+                cur_parts.append(part)
+            if seg_idx < len(segments) - 1:
+                _flush()
+
+    _flush()
+    return statements
 
 
 def _normalize_pg_table_name(raw_ident: str) -> tuple[str, str]:
@@ -326,48 +504,45 @@ def audit_db_migrations(
     diff_files: set[str] | None = None,
     *,
     reader: RepoReader | None = None,
+    workspace_roots: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Check 7 — Audits SQL migrations for zero-downtime hazards and missing Supabase RLS:
-      1. Destructive SQL (DROP TABLE, DROP COLUMN, TRUNCATE, ADD COLUMN NOT NULL without DEFAULT).
+    Check 7 — Audits SQL migrations (complete `;` statements across root & monorepo workspaces):
+      1. Destructive SQL (DROP TABLE, DROP COLUMN, TRUNCATE, multi-line ADD COLUMN NOT NULL without DEFAULT).
       2. Cross-migration Supabase RLS check ensuring every active public table enables RLS.
     """
     active_reader = reader or RepoReader(root_dir, staged=False)
     patterns = ignore_patterns or []
+    roots = workspace_roots if workspace_roots is not None else [""]
     findings: list[dict[str, Any]] = []
 
     migration_roots = ("prisma/migrations", "supabase/migrations", "drizzle", "migrations")
     sql_candidates: set[str] = set()
-    for sub in migration_roots:
-        sql_candidates.update(
-            active_reader.list_files(
-                sub,
-                allowed_extensions={".sql"},
-                ignore_patterns=patterns,
-                diff_files=diff_files,
+    for ws in roots:
+        for sub in migration_roots:
+            sql_candidates.update(
+                active_reader.list_files(
+                    _join_ws_subdir(ws, sub),
+                    allowed_extensions={".sql"},
+                    ignore_patterns=patterns,
+                    diff_files=diff_files,
+                )
             )
-        )
 
-    # 7.1 Destructive / blocking DDL scan on active scope
+    # 7.1 Destructive / blocking DDL scan on complete SQL statements
     for rel in sorted(sql_candidates):
         content = active_reader.read_text(rel)
         if not content:
             continue
-        lines = content.splitlines()
-        for idx, raw_line in enumerate(lines, start=1):
-            prev_line = lines[idx - 2] if idx >= 2 else ""
-            if IGNORE_MARKER in raw_line or IGNORE_MARKER in prev_line:
+        for start_line, stmt, is_ignored in _split_sql_statements(content.splitlines()):
+            if is_ignored:
                 continue
-            sql_code = raw_line.split("--", 1)[0].strip()
-            if not sql_code:
-                continue
-
             for pat, label in DESTRUCTIVE_SQL_PATTERNS:
-                if pat.search(sql_code):
+                if pat.search(stmt):
                     findings.append(
                         {
                             "file": rel,
-                            "line": idx,
+                            "line": start_line,
                             "rule": "destructive-sql",
                             "message": f"Destructive SQL migration operation: {label}.",
                             "target": label,
@@ -375,59 +550,56 @@ def audit_db_migrations(
                     )
                     break
             else:
-                add_m = ADD_COL_NOT_NULL_RE.search(sql_code)
-                if add_m:
+                for add_m in ADD_COL_NOT_NULL_RE.finditer(stmt):
                     col_tail = add_m.group(1).upper()
                     if "NOT NULL" in col_tail and "DEFAULT" not in col_tail:
                         findings.append(
                             {
                                 "file": rel,
-                                "line": idx,
+                                "line": start_line,
                                 "rule": "add-not-null-without-default",
                                 "message": "ADD COLUMN ... NOT NULL without DEFAULT locks/fails on populated tables.",
-                                "target": sql_code[:50],
+                                "target": stmt[:50],
                             }
                         )
+                        break
 
-    # 7.2 Cross-migration chronological Supabase RLS resolution
-    all_supa_sql = active_reader.list_files(
-        "supabase/migrations",
-        allowed_extensions={".sql"},
-        ignore_patterns=patterns,
-        diff_files=None,
-        include_all_index_in_staged=True,
-    )
+    # 7.2 Cross-migration chronological Supabase RLS resolution across all workspace roots
+    all_supa_sql_set: set[str] = set()
+    for ws in roots:
+        all_supa_sql_set.update(
+            active_reader.list_files(
+                _join_ws_subdir(ws, "supabase/migrations"),
+                allowed_extensions={".sql"},
+                ignore_patterns=patterns,
+                diff_files=None,
+                include_all_index_in_staged=True,
+            )
+        )
     created_public_tables: dict[str, tuple[str, int, bool]] = {}
     rls_enabled_tables: set[str] = set()
 
-    for rel in sorted(all_supa_sql):
+    for rel in sorted(all_supa_sql_set):
         content = active_reader.read_text(rel)
         if not content:
             continue
-        lines = content.splitlines()
-        for idx, raw_line in enumerate(lines, start=1):
-            prev_line = lines[idx - 2] if idx >= 2 else ""
-            has_ignore = (IGNORE_MARKER in raw_line) or (IGNORE_MARKER in prev_line)
-            sql_code = raw_line.split("--", 1)[0].strip()
-            if not sql_code:
-                continue
-
-            ct_m = CREATE_TABLE_RE.search(sql_code)
+        for start_line, stmt, has_ignore in _split_sql_statements(content.splitlines()):
+            ct_m = CREATE_TABLE_RE.search(stmt)
             if ct_m:
                 modifier, raw_tbl = ct_m.groups()
                 if modifier and modifier.upper() in ("TEMP", "TEMPORARY", "UNLOGGED"):
                     continue
                 schema, tbl = _normalize_pg_table_name(raw_tbl)
                 if schema == "public" and tbl:
-                    created_public_tables[tbl] = (rel, idx, has_ignore)
+                    created_public_tables[tbl] = (rel, start_line, has_ignore)
 
-            dt_m = DROP_TABLE_NAME_RE.search(sql_code)
+            dt_m = DROP_TABLE_NAME_RE.search(stmt)
             if dt_m:
                 schema, tbl = _normalize_pg_table_name(dt_m.group(1))
                 if schema == "public":
                     created_public_tables.pop(tbl, None)
 
-            rls_m = ENABLE_RLS_RE.search(sql_code)
+            rls_m = ENABLE_RLS_RE.search(stmt)
             if rls_m:
                 schema, tbl = _normalize_pg_table_name(rls_m.group(1))
                 if schema == "public":
@@ -457,22 +629,31 @@ def audit_env_sync(
     diff_files: set[str] | None = None,
     *,
     reader: RepoReader | None = None,
+    workspace_roots: list[str] | None = None,
 ) -> tuple[str | None, list[dict[str, Any]]]:
     """
-    Check 8 — Verifies environment variables referenced in src/ are documented in
-    .env.example/.sample/.template/.schema and (when present) validated in src/env.ts.
-    Strictly read-only on all .env* files.
+    Check 8 — Verifies environment variables referenced in src/ (across repo root &
+    monorepo workspaces) are documented in .env.example/.sample/.template/.schema
+    and (when present) validated in src/env.ts. Strictly read-only on all .env* files.
     Returns (skip_reason_or_None, findings).
     """
     active_reader = reader or RepoReader(root_dir, staged=False)
     patterns = ignore_patterns or []
+    roots = workspace_roots if workspace_roots is not None else [""]
 
-    present_templates = [
-        tpl for tpl in sorted(ALLOWED_ENV_TEMPLATES) if active_reader.file_exists(tpl)
-    ]
-    present_schemas = [
-        sch for sch in ENV_TYPED_SCHEMA_FILES if active_reader.file_exists(sch)
-    ]
+    present_templates: list[str] = []
+    present_schemas: list[str] = []
+    all_schema_paths: set[str] = set()
+    for ws in roots:
+        for tpl in sorted(ALLOWED_ENV_TEMPLATES):
+            rel_tpl = _join_ws_subdir(ws, tpl)
+            if active_reader.file_exists(rel_tpl) and rel_tpl not in present_templates:
+                present_templates.append(rel_tpl)
+        for sch in ENV_TYPED_SCHEMA_FILES:
+            rel_sch = _join_ws_subdir(ws, sch)
+            all_schema_paths.add(rel_sch)
+            if active_reader.file_exists(rel_sch) and rel_sch not in present_schemas:
+                present_schemas.append(rel_sch)
 
     if not present_templates and not present_schemas:
         return ("No .env.example/.schema or src/env.ts detected.", [])
@@ -492,23 +673,27 @@ def audit_env_sync(
 
     schema_keys: set[str] = set()
     primary_schema = present_schemas[0] if present_schemas else None
-    if primary_schema:
-        stxt = active_reader.read_text(primary_schema) or ""
+    for sch in present_schemas:
+        stxt = active_reader.read_text(sch) or ""
         for m_k in ENV_TS_KEY_RE.finditer(stxt):
             schema_keys.add(m_k.group(1))
 
-    candidates = active_reader.list_files(
-        "src",
-        allowed_extensions=CODE_EXTENSIONS,
-        ignore_patterns=patterns,
-        diff_files=diff_files,
-    )
+    candidates_set: set[str] = set()
+    for ws in roots:
+        candidates_set.update(
+            active_reader.list_files(
+                _join_ws_subdir(ws, "src"),
+                allowed_extensions=CODE_EXTENSIONS,
+                ignore_patterns=patterns,
+                diff_files=diff_files,
+            )
+        )
 
     findings: list[dict[str, Any]] = []
     seen_missing: set[tuple[str, str]] = set()
 
-    for rel in candidates:
-        if rel in ENV_TYPED_SCHEMA_FILES:
+    for rel in sorted(candidates_set):
+        if rel in all_schema_paths:
             continue
         fname = Path(rel).name
         if ".test." in fname or ".spec." in fname or fname.startswith("test_"):

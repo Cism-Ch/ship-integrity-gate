@@ -73,6 +73,7 @@ from gate_config import (  # noqa: E402
     GateConfig,
     RepoReader,
     compile_posix_glob,
+    discover_workspace_roots,
     get_diff_files_against_base,
     get_modified_workspace_files,
     get_staged_files,
@@ -83,7 +84,7 @@ from gate_formatters import render_report  # noqa: E402
 from gate_osv import compute_cvss_v3_score  # noqa: E402
 from gate_scaffold import run_init_config, run_install_hook  # noqa: E402
 
-GATE_VERSION = "2.0.0"
+GATE_VERSION = "2.1.0"
 VALID_FORMATS = ("text", "json", "markdown", "github", "sarif")
 
 
@@ -108,6 +109,7 @@ def _invoke_cve_audit_compat(
     *,
     skip_cve: bool,
     cve_engine: str,
+    use_cache: bool,
     cve_details: dict[str, Any],
 ) -> tuple[str, str]:
     """
@@ -119,6 +121,7 @@ def _invoke_cve_audit_compat(
             root_dir,
             skip_cve=skip_cve,
             cve_engine=cve_engine,
+            use_cache=use_cache,
             detail_out=cve_details,
         )
     except TypeError:
@@ -131,6 +134,7 @@ def run_ship_integrity_gate(
     max_asset_kb: int | None = None,
     strict: bool = False,
     skip_cve: bool = False,
+    no_cache: bool = False,
     diff_only: bool = False,
     base_ref: str | None = None,
     staged: bool = False,
@@ -158,6 +162,7 @@ def run_ship_integrity_gate(
         raise ConfigError(f"Invalid CVE engine: {effective_cve_engine!r}")
 
     compiled_ignores = [compile_posix_glob(p) for p in cfg.ignore_paths]
+    workspace_roots = discover_workspace_roots(root_dir, cfg.workspaces or None)
     reader = RepoReader(root_dir, staged=staged)
 
     if staged:
@@ -196,6 +201,7 @@ def run_ship_integrity_gate(
                 root_dir,
                 skip_cve=skip_cve,
                 cve_engine=effective_cve_engine,
+                use_cache=not no_cache,
                 cve_details=cve_details,
             )
         )
@@ -224,6 +230,7 @@ def run_ship_integrity_gate(
                 ignore_patterns=compiled_ignores,
                 diff_files=diff_filter,
                 reader=reader,
+                workspace_roots=workspace_roots,
             )
 
         # 4. DB & I/O N+1 Guard
@@ -236,6 +243,7 @@ def run_ship_integrity_gate(
                 ignore_patterns=compiled_ignores,
                 diff_files=diff_filter,
                 reader=reader,
+                workspace_roots=workspace_roots,
             )
 
         # 5. UI LCP Advisory + Static Anti-Patterns
@@ -245,7 +253,10 @@ def run_ship_integrity_gate(
             ui_hints: list[dict[str, Any]] = []
         else:
             ui_pages, ui_hints = audit_ui_lcp_pages(
-                changed_files, compiled_ignores, reader=reader
+                changed_files,
+                compiled_ignores,
+                reader=reader,
+                workspace_roots=workspace_roots,
             )
 
         # 6. Server & Webhook Security
@@ -258,6 +269,7 @@ def run_ship_integrity_gate(
                 ignore_patterns=compiled_ignores,
                 diff_files=diff_filter,
                 reader=reader,
+                workspace_roots=workspace_roots,
             )
 
         # 7. DB Migrations & Supabase RLS Shield
@@ -270,6 +282,7 @@ def run_ship_integrity_gate(
                 ignore_patterns=compiled_ignores,
                 diff_files=diff_filter,
                 reader=reader,
+                workspace_roots=workspace_roots,
             )
 
         # 8. Env Sync
@@ -283,6 +296,7 @@ def run_ship_integrity_gate(
                 ignore_patterns=compiled_ignores,
                 diff_files=diff_filter,
                 reader=reader,
+                workspace_roots=workspace_roots,
             )
 
         # Collect 1. Dependency CVEs result
@@ -502,6 +516,7 @@ def run_ship_integrity_gate(
         "staged": staged,
         "base_ref": base_ref,
         "cve_engine": effective_cve_engine,
+        "workspaces": workspace_roots,
         "config_path": cfg.config_path,
         "baseline": {
             "active": remaining_quotas is not None,
@@ -639,6 +654,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip dependency CVE audit",
     )
     parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Bypass the 30-minute local OSV.dev CVE cache",
+    )
+    parser.add_argument(
         "--format",
         choices=VALID_FORMATS,
         default=None,
@@ -712,6 +732,8 @@ def main(argv: list[str] | None = None) -> int:
             incompatible.append("--strict")
         if args.skip_cve:
             incompatible.append("--skip-cve")
+        if args.no_cache:
+            incompatible.append("--no-cache")
         if args.max_asset_kb is not None:
             incompatible.append("--max-asset-kb")
         if effective_diff_only:
@@ -764,6 +786,7 @@ def main(argv: list[str] | None = None) -> int:
             max_asset_kb=args.max_asset_kb,
             strict=args.strict,
             skip_cve=args.skip_cve,
+            no_cache=args.no_cache,
             diff_only=effective_diff_only,
             base_ref=args.base,
             staged=args.staged,

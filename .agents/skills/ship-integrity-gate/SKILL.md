@@ -11,7 +11,7 @@ description: >-
   SARIF audit, or CVE/secret/asset/N+1/LCP/RLS/Server-Action audit.
 ---
 
-# Ship Integrity Gate (v2.0.0)
+# Ship Integrity Gate (v2.1.0)
 
 Standalone, zero-dependency Python 3.10+ skill running **8 pre-release security
 and performance checks** in parallel without requiring external packages or the
@@ -75,6 +75,7 @@ python .agents/skills/ship-integrity-gate/scripts/ship_integrity_gate.py --insta
 | `--diff-only` / `--base <ref>` | Filter Checks 2–8 to changed workspace / PR files (CVEs stay full-repo). |
 | `--staged` | Scan exclusively staged Git index blobs (`git cat-file --batch`). |
 | `--cve-engine {auto,osv,pm}` | Select hybrid (`auto`), `osv` (OSV.dev API), or `pm` (local CLI). |
+| `--no-cache` | Bypass the 30-minute local OSV.dev CVE cache. |
 | `--baseline <path>` / `--write-baseline` | Suppress or record legacy non-secret/non-CVE findings with count quotas. |
 | `--init [--force]` | Generate a strict, stack-tailored `.shipgate.json`. |
 | `--install-hook [--pre-push]` | Install a portable, worktree-safe Git or Husky hook. |

@@ -1,8 +1,8 @@
-# Ship Integrity Gate (v2.0.0)
+# Ship Integrity Gate (v2.1.0)
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#installation)
-[![Agent Skill](https://img.shields.io/badge/agent--skill-v2.0.0-purple.svg)](.agents/skills/ship-integrity-gate/SKILL.md)
+[![Agent Skill](https://img.shields.io/badge/agent--skill-v2.1.0-purple.svg)](.agents/skills/ship-integrity-gate/SKILL.md)
 [![SARIF 2.1.0](https://img.shields.io/badge/SARIF-2.1.0-informational.svg)](#sarif-210--github-code-scanning)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Created by Ismael Chonfoungo Coulibaly](https://img.shields.io/badge/author-Ismael%20Chonfoungo%20Coulibaly-orange.svg)](#author)
@@ -308,6 +308,7 @@ When installed in `.agents/skills/` or `~/.agents/skills/`, ask your agent:
 | `--base <ref>` | Filter Checks 2–8 to PR diff (`<ref>...HEAD` + local edits); implies `--diff-only`. |
 | `--staged` | Scan exclusively staged Git index blobs (`git cat-file --batch`); mutually exclusive with `--diff-only`/`--base`. |
 | `--cve-engine {auto,osv,pm}` | Select hybrid `auto` (default), `osv` (OSV.dev batch API), or `pm` (local CLI). |
+| `--no-cache` | Bypass the 30-minute local OSV.dev CVE cache. |
 | `--max-asset-kb <int>` | Override `public/` asset size threshold in KB (`>= 1`, default: `500`). |
 | `--baseline <path>` | Load `.shipgate-baseline.json` to suppress known non-secret findings. |
 | `--write-baseline [path]` | Write current non-secret/non-CVE findings to `.shipgate-baseline.json`. |

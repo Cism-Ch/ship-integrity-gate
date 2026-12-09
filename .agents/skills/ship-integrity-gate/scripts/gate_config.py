@@ -43,6 +43,7 @@ ALLOWED_TOP_KEYS = {
     "cveEngine",
     "entropyThreshold",
     "baselinePath",
+    "workspaces",
 }
 
 DEFAULT_RULES: dict[str, str] = {
@@ -90,6 +91,7 @@ class GateConfig:
     cve_engine: str = "auto"
     entropy_threshold: float = DEFAULT_ENTROPY_THRESHOLD
     baseline_path: str | None = None
+    workspaces: list[str] = field(default_factory=list)
     config_path: str | None = None
 
 
@@ -212,6 +214,16 @@ def load_gate_config(
         if not isinstance(bpath, str) or not bpath.strip():
             raise ConfigError("baselinePath must be a non-empty string.")
         cfg.baseline_path = bpath.strip()
+
+    if "workspaces" in data:
+        raw_ws = data["workspaces"]
+        if not isinstance(raw_ws, list) or not all(
+            isinstance(item, str) and item.strip() for item in raw_ws
+        ):
+            raise ConfigError(
+                "workspaces must be a list of non-empty directory or glob strings."
+            )
+        cfg.workspaces = [item.strip() for item in raw_ws]
 
     if "rules" in data:
         raw_rules = data["rules"]
@@ -379,25 +391,114 @@ def get_tracked_files(root_dir: Path) -> list[str]:
         return []
 
 
+def _parse_pnpm_workspace_patterns(yaml_path: Path) -> list[str]:
+    """Extracts package globs from pnpm-workspace.yaml without external YAML libs."""
+    try:
+        lines = yaml_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    patterns: list[str] = []
+    in_packages = False
+    for raw in lines:
+        stripped = raw.split("#", 1)[0].strip()
+        if not stripped:
+            continue
+        if not raw.startswith((" ", "\t", "-")):
+            in_packages = stripped == "packages:"
+            continue
+        if in_packages and stripped.startswith("-"):
+            val = stripped[1:].strip().strip('"').strip("'")
+            if val and not val.startswith("!"):
+                patterns.append(val)
+    return patterns
+
+
+def _parse_package_json_workspace_patterns(pkg_path: Path) -> list[str]:
+    """Extracts workspace globs from root package.json ('workspaces' array or object)."""
+    try:
+        data = json.loads(pkg_path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    ws = data.get("workspaces")
+    raw_list: list[Any] = []
+    if isinstance(ws, list):
+        raw_list = ws
+    elif isinstance(ws, dict) and isinstance(ws.get("packages"), list):
+        raw_list = ws["packages"]
+    return [
+        item.strip()
+        for item in raw_list
+        if isinstance(item, str) and item.strip() and not item.strip().startswith("!")
+    ]
+
+
+def discover_workspace_roots(
+    root_dir: Path, configured_workspaces: list[str] | None = None
+) -> list[str]:
+    """
+    Returns repository root ('') plus any monorepo workspace subdirectories
+    configured in `.shipgate.json` (`workspaces`) or auto-detected from
+    `pnpm-workspace.yaml` / root `package.json`.
+    """
+    patterns: list[str] = []
+    if configured_workspaces:
+        patterns = list(configured_workspaces)
+    else:
+        pnpm_ws = root_dir / "pnpm-workspace.yaml"
+        pkg_json = root_dir / "package.json"
+        if pnpm_ws.is_file():
+            patterns.extend(_parse_pnpm_workspace_patterns(pnpm_ws))
+        if not patterns and pkg_json.is_file():
+            patterns.extend(_parse_package_json_workspace_patterns(pkg_json))
+
+    found: set[str] = {""}
+    for pat in patterns:
+        norm_pat = normalize_rel_posix(pat).rstrip("/")
+        if not norm_pat:
+            continue
+        try:
+            for candidate in root_dir.glob(norm_pat):
+                if not candidate.is_dir() or candidate.is_symlink():
+                    continue
+                rel = normalize_rel_posix(str(candidate.relative_to(root_dir)))
+                if not rel:
+                    continue
+                if set(Path(rel).parts) & DEFAULT_IGNORED_DIRS:
+                    continue
+                found.add(rel)
+        except OSError:
+            continue
+
+    return sorted(found)
+
+
 def _is_context_index_file(rel_path: str) -> bool:
     """
     Identifies auxiliary index files preloaded during --staged runs so cross-file
     checks (Supabase RLS migrations and envSync templates/schemas) see the exact
     committed+staged index state without touching unstaged working-tree drafts.
+    Supports both root and monorepo workspace paths.
     """
     name = Path(rel_path).name
     if name == ".env" or name.startswith(".env."):
         return True
-    if rel_path.startswith("supabase/migrations/") and rel_path.endswith(".sql"):
+    if rel_path.endswith(".sql") and (
+        rel_path.startswith("supabase/migrations/")
+        or "/supabase/migrations/" in rel_path
+    ):
         return True
-    if rel_path in {
-        "src/env.ts",
-        "src/env.mjs",
-        "src/env.js",
-        "src/lib/env.ts",
-        "src/lib/env.mjs",
-        "src/lib/env.js",
-    }:
+    if rel_path.endswith(
+        (
+            "src/env.ts",
+            "src/env.mjs",
+            "src/env.js",
+            "src/lib/env.ts",
+            "src/lib/env.mjs",
+            "src/lib/env.js",
+        )
+    ):
         return True
     return False
 
