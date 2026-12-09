@@ -434,9 +434,10 @@ def format_report_sarif(report: dict[str, Any]) -> str:
         fallback_lock = str(cve.get("lockfile") or "package.json")
         if cve_items:
             for v in cve_items:
+                fix_part = f" (fix: >={v['fixed']})" if v.get("fixed") else ""
                 msg = (
                     f"{v.get('id', 'CVE')}: {v.get('package', 'pkg')}@{v.get('version', '*')}"
-                    f" ({v.get('severity', 'HIGH')}) — {v.get('summary') or cve['message']}"
+                    f" [{v.get('severity', 'HIGH')}]{fix_part} — {v.get('summary') or cve['message']}"
                 )
                 results.append(
                     _make_sarif_result(

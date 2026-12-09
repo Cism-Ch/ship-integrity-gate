@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ship-integrity-gate"
-version = "2.0.0"
+version = "2.1.0"
 description = "Zero-dependency pre-release security and performance gate (Agent Skill + CLI)"
 readme = "README.md"
 requires-python = ">=3.10"

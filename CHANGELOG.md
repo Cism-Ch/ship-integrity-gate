@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-09
+
+### Added
+
+- **Native Monorepo Workspace Discovery**: auto-detects `pnpm-workspace.yaml` and `package.json` `workspaces` (or explicit `"workspaces"` in `.shipgate.json`) so Checks 3–8 scan `apps/*` and `packages/*` automatically.
+- **OSV.dev Fixed-Version Hints & 30-Minute Local TTL Cache**: extracts recommended upgrade versions (`-> >=X.Y.Z`) from OSV advisories, caches lockfile audit results in the OS temp directory (`--no-cache` to bypass), and surfaces fix versions in CLI and SARIF outputs.
+- **Mutating API Route Handler Audits (Check 6.4)**: audits `POST`, `PUT`, `PATCH`, and `DELETE` handlers in `**/api/**/route.{ts,js}` (excluding webhooks, `/api/auth/`, and `/api/health`) for authentication guards and request-body schema validation.
+
+### Fixed
+
+- **Multi-Line TypeScript Signatures**: `_extract_exported_async_functions` now tracks `(` / `)` depth across lines so Prettier-formatted multi-line Server Actions and API route handlers are never missed.
+- **Statement-Level SQL Parsing**: `audit_db_migrations` now parses complete `;`-terminated SQL statements (stripping `--` and `/* ... */`), catching multi-line `ADD COLUMN ... NOT NULL` hazards and avoiding false positives on multi-line `ENABLE ROW LEVEL SECURITY`.
+- **Multi-Line Block Comments (`/* ... */`)**: stateful comment stripping in `gate_checks.py` preserves exact line numbers and prevents commented-out loops or docs from corrupting N+1 brace depth or triggering false positives.
+
 ## [2.0.0] - 2026-12-04
 
 ### Added

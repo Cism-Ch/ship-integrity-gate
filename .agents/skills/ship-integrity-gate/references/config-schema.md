@@ -1,6 +1,6 @@
 # Ship Integrity Gate v2 — Configuration, Baseline & CI Reference
 
-## `.shipgate.json` Schema (v2.0.0)
+## `.shipgate.json` Schema (v2.1.0)
 
 Place an optional `.shipgate.json` (strict RFC 8259 JSON — no comments or unknown
 keys) at the root of the target repository, or generate one automatically via
@@ -12,6 +12,10 @@ keys) at the root of the target repository, or generate one automatically via
   "cveEngine": "auto",
   "entropyThreshold": 4.2,
   "baselinePath": ".shipgate-baseline.json",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "ignorePaths": [
     "src/app/api/seed/**",
     "prisma/seed.ts",
@@ -46,6 +50,9 @@ keys) at the root of the target repository, or generate one automatically via
   `*SECRET*`, `*TOKEN*`, `*API_KEY*`, `*PRIVATE_KEY*`, or `*PASSWORD*` variables.
 - **`baselinePath`** (`string`, optional): path to `.shipgate-baseline.json`
   generated via `--write-baseline`.
+- **`workspaces`** (`string[]`, optional): monorepo subdirectory globs (e.g.
+  `["apps/*", "packages/*"]`). Auto-detected from `pnpm-workspace.yaml` or root
+  `package.json` `workspaces` when omitted.
 - **`ignorePaths`** (`string[]`, default `[]`): POSIX glob patterns (`**`, `*`,
   `?`) matched against repository-relative forward-slash paths.
 - **`rules`** (`object`): per-check severity override (`"off"` | `"info"` |

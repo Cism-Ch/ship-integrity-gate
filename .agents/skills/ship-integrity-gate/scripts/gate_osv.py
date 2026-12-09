@@ -6,10 +6,12 @@ calculator, and Python 3.10+ compatible lockfile parsers for Ship Integrity Gate
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -26,6 +28,7 @@ OSV_QUERYBATCH_URL = "https://api.osv.dev/v1/querybatch"
 OSV_VULN_URL_TEMPLATE = "https://api.osv.dev/v1/vulns/{vuln_id}"
 OSV_BATCH_SIZE = 1000
 OSV_MAX_PAGES = 5
+OSV_CACHE_TTL_SEC = 1800  # 30 minutes local TTL cache in system temp dir
 
 _AV_WEIGHTS = {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.20}
 _AC_WEIGHTS = {"L": 0.77, "H": 0.44}
@@ -583,15 +586,91 @@ def _http_json(
         raise OsvNetworkError(f"OSV network error: {exc}") from exc
 
 
+def extract_fixed_version(
+    vuln: dict[str, Any], pkg_name: str, ecosystem: str
+) -> str | None:
+    """
+    Extracts the recommended fixed version from OSV `affected[].ranges[].events[].fixed`
+    for the matching package and ecosystem, if published.
+    """
+    target_name = pkg_name.lower()
+    target_eco = ecosystem.lower()
+    fixed_candidates: list[str] = []
+
+    for aff in vuln.get("affected") or []:
+        if not isinstance(aff, dict):
+            continue
+        pkg = aff.get("package")
+        if isinstance(pkg, dict):
+            p_name = str(pkg.get("name") or "").lower()
+            p_eco = str(pkg.get("ecosystem") or "").lower()
+            if p_name and p_name != target_name:
+                continue
+            if p_eco and p_eco != target_eco:
+                continue
+        for rng in aff.get("ranges") or []:
+            if not isinstance(rng, dict):
+                continue
+            for ev in rng.get("events") or []:
+                if isinstance(ev, dict):
+                    fx = ev.get("fixed")
+                    if isinstance(fx, str) and fx.strip():
+                        fixed_candidates.append(fx.strip())
+
+    if not fixed_candidates:
+        return None
+    return fixed_candidates[0]
+
+
+def _get_osv_cache_path(deps: list[PackageDep]) -> Path:
+    cache_dir = Path(tempfile.gettempdir()) / "ship-integrity-gate-osv-cache"
+    sig_items = [f"{d.ecosystem}|{d.name}|{d.version}|{d.lockfile}" for d in deps]
+    digest = hashlib.sha256("\n".join(sorted(sig_items)).encode("utf-8")).hexdigest()[:32]
+    return cache_dir / f"osv_{digest}.json"
+
+
+def _read_osv_cache(cache_path: Path, ttl_sec: float = OSV_CACHE_TTL_SEC) -> list[dict[str, Any]] | None:
+    try:
+        if not cache_path.is_file():
+            return None
+        age = time.time() - cache_path.stat().st_mtime
+        if age < 0 or age > ttl_sec:
+            return None
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def _write_osv_cache(cache_path: Path, findings: list[dict[str, Any]]) -> None:
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps(findings), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def query_osv_vulnerabilities(
-    deps: list[PackageDep], *, timeout_budget_sec: float = 15.0
+    deps: list[PackageDep],
+    *,
+    timeout_budget_sec: float = 15.0,
+    use_cache: bool = True,
 ) -> list[dict[str, Any]]:
     """
     Queries api.osv.dev/v1/querybatch (following next_page_token up to OSV_MAX_PAGES),
-    hydrates unique vulnerability IDs in parallel, and returns HIGH/CRITICAL findings.
+    hydrates unique vulnerability IDs in parallel, extracts fixed versions, and returns
+    HIGH/CRITICAL findings (with optional 30-minute local temp TTL cache).
     """
     if not deps:
         return []
+
+    cache_path = _get_osv_cache_path(deps)
+    if use_cache:
+        cached = _read_osv_cache(cache_path)
+        if cached is not None:
+            return cached
 
     deadline = time.monotonic() + timeout_budget_sec
     vuln_to_deps: dict[str, list[PackageDep]] = {}
@@ -668,6 +747,7 @@ def query_osv_vulnerabilities(
             if key in seen_pairs:
                 continue
             seen_pairs.add(key)
+            fixed_ver = extract_fixed_version(vuln_doc, dep.name, dep.ecosystem)
             findings.append(
                 {
                     "id": vid,
@@ -675,8 +755,11 @@ def query_osv_vulnerabilities(
                     "version": dep.version,
                     "ecosystem": dep.ecosystem,
                     "severity": sev,
+                    "fixed": fixed_ver,
                     "lockfile": dep.lockfile,
                     "summary": summary[:120],
                 }
             )
+    if use_cache:
+        _write_osv_cache(cache_path, findings)
     return findings
