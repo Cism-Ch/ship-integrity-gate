@@ -66,6 +66,7 @@ from gate_checks_fullstack import (  # noqa: E402
     audit_env_sync,
     audit_server_security,
 )
+from gate_checks_hardening import audit_runtime_hardening  # noqa: E402
 from gate_config import (  # noqa: E402
     ALLOWED_CVE_ENGINES,
     DEFAULT_MAX_ASSET_KB,
@@ -84,7 +85,7 @@ from gate_formatters import render_report  # noqa: E402
 from gate_osv import compute_cvss_v3_score  # noqa: E402
 from gate_scaffold import run_init_config, run_install_hook  # noqa: E402
 
-GATE_VERSION = "2.1.0"
+GATE_VERSION = "2.2.0"
 VALID_FORMATS = ("text", "json", "markdown", "github", "sarif")
 
 
@@ -299,6 +300,19 @@ def run_ship_integrity_gate(
                 workspace_roots=workspace_roots,
             )
 
+        # 9. Runtime, HTTP Headers, Pool & Perimeter Hardening
+        hard_rule = cfg.rules.get("runtimeHardening", "warn")
+        if hard_rule == "off":
+            hard_hits: list[dict[str, Any]] = []
+        else:
+            hard_hits = audit_runtime_hardening(
+                root_dir,
+                ignore_patterns=compiled_ignores,
+                diff_files=diff_filter,
+                reader=reader,
+                workspace_roots=workspace_roots,
+            )
+
         # Collect 1. Dependency CVEs result
         if cve_future is None:
             cve_status, cve_msg = (
@@ -337,7 +351,10 @@ def run_ship_integrity_gate(
         env_hits, s7 = filter_findings_with_baseline(
             "env_sync", env_hits, remaining_quotas
         )
-        suppressed_total = s1 + s2 + s3 + s4 + s5 + s6 + s7
+        hard_hits, s8 = filter_findings_with_baseline(
+            "runtime_hardening", hard_hits, remaining_quotas
+        )
+        suppressed_total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8
         if not diff_only and not staged:
             stale_count = sum(v for v in remaining_quotas.values() if v > 0)
 
@@ -436,6 +453,19 @@ def run_ship_integrity_gate(
             else "All referenced env variables are documented."
         )
 
+    if hard_rule == "off":
+        hard_status, hard_msg = (
+            "SKIP",
+            "Disabled in .shipgate.json (rules.runtimeHardening = off).",
+        )
+    else:
+        hard_status = _severity_to_status(hard_rule, bool(hard_hits))
+        hard_msg = (
+            f"{len(hard_hits)} runtime/header/WAF hardening issue(s)."
+            if hard_hits
+            else "0 runtime anti-patterns, header gaps, or WAF/pool issues."
+        )
+
     checks_dict: dict[str, Any] = {
         "dependency_cves": {
             "status": cve_status,
@@ -487,6 +517,12 @@ def run_ship_integrity_gate(
             "count": len(env_hits),
             "items": env_hits,
         },
+        "runtime_hardening": {
+            "status": hard_status,
+            "message": hard_msg,
+            "count": len(hard_hits),
+            "items": hard_hits,
+        },
     }
 
     written_baseline: str | None = None
@@ -504,6 +540,7 @@ def run_ship_integrity_gate(
         srv_status,
         mig_status,
         env_status,
+        hard_status,
     )
     passed = not any(_status_fails(st, strict) for st in statuses)
 

@@ -11,9 +11,9 @@ description: >-
   SARIF audit, or CVE/secret/asset/N+1/LCP/RLS/Server-Action audit.
 ---
 
-# Ship Integrity Gate (v2.1.0)
+# Ship Integrity Gate (v2.2.0)
 
-Standalone, zero-dependency Python 3.10+ skill running **8 pre-release security
+Standalone, zero-dependency Python 3.10+ skill running **9 pre-release security
 and performance checks** in parallel without requiring external packages or the
 RSI protocol (`evals/rsi_orchestrator.py`).
 
@@ -48,6 +48,22 @@ RSI protocol (`evals/rsi_orchestrator.py`).
    `public` tables missing `ENABLE ROW LEVEL SECURITY`.
 8. **Env Sync (Warning)** — Cross-checks `process.env.*` / `import.meta.env.*` /
    typed `env.*` in `src/` against `.env.example`/`.schema` and `src/env.ts`.
+9. **Runtime, Headers, Pool & Perimeter Hardening (`runtimeHardening` — Warning)** —
+   Flags `eval()`/`new Function()`, unsanitized `dangerouslySetInnerHTML`, host
+   path leaks, missing `next.config.*` HTTP security headers (`poweredByHeader:
+   false`, CSP, HSTS, `X-Frame-Options`, `X-Content-Type-Options`,
+   `Referrer-Policy`, `Permissions-Policy`), unbounded ORM pools, and WAF
+   matchers excluding `/api`.
+
+## Modular Security Ruleset (`references/`)
+
+Load only the category mold (`<= 80` lines each) relevant to your task via
+[references/security-ruleset.md](./references/security-ruleset.md):
+- [authentication.md](./references/rules/authentication.md) (`R-SEC-01..05`, `CWE-601`)
+- [perimeter.md](./references/rules/perimeter.md) (`R-SEC-06`, `R-API-02`)
+- [database.md](./references/rules/database.md) (`R-DB-01`, `R-DB-02`, `R-DB-05`, `R-DB-06`)
+- [api-storage.md](./references/rules/api-storage.md) (`R-API-03..05`)
+- [runtime-supply-chain.md](./references/rules/runtime-supply-chain.md) (`R-SEC-04`, `R-AI-03`, `R-PAT-04`, HTTP Headers)
 
 ## Usage
 

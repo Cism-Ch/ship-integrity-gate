@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-09
+
+### Added
+
+- **Modular Generic Security Ruleset (`references/security-ruleset.md` + `references/rules/*.md`)**: 5 portable, category-named rule molds (`authentication.md`, `perimeter.md`, `database.md`, `api-storage.md`, `runtime-supply-chain.md`), each strictly `<= 80` lines for progressive context loading without OS symlink or admin requirements.
+- **Check 9 — Runtime, Headers, Pool & Perimeter Hardening (`runtimeHardening` / `SIG009`, `gate_checks_hardening.py`)**: detects `eval()`/`new Function()`, unsanitized `dangerouslySetInnerHTML`, personal host filesystem path leaks (`[R-PAT-04]`), missing `next.config.*` HTTP security headers & `poweredByHeader: false`, unbounded ORM pools / missing `globalThis` singletons (`[R-DB-02]`), and WAF matchers excluding `/api` (`[R-SEC-06]`).
+- **Expanded Checks 2, 6 & 7**: flags `VITE_*` and `PUBLIC_*` secret env prefixes (`[R-SEC-04]`/`[R-AI-03]`), unsanitized `callbackUrl`/`returnTo` open redirects (`CWE-601`), direct exposure of sensitive fields like `passwordHash` (`[R-SEC-02]`), S3 `PutObjectCommand`/`GetObjectCommand` missing path-traversal guards or private streaming headers (`[R-API-05]`), constant-time HMAC (`timingSafeEqual`/`createHmac`) webhook recognition (`[R-API-03]`), and broad `GRANT ALL/INSERT/UPDATE/DELETE` to `anon`/`authenticated`/`PUBLIC` in SQL migrations (`[R-DB-05]`).
+
 ## [2.1.0] - 2026-12-09
 
 ### Added

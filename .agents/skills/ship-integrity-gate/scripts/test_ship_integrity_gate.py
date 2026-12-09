@@ -1018,7 +1018,7 @@ class TestShipIntegrityGateV2(unittest.TestCase):
             self.assertEqual(sarif["version"], "2.1.0")
             run0 = sarif["runs"][0]
             rule_ids = {r["id"] for r in run0["tool"]["driver"]["rules"]}
-            self.assertEqual(len(rule_ids), 8)
+            self.assertEqual(len(rule_ids), 9)
             self.assertGreaterEqual(len(run0["results"]), 2)
 
             for res in run0["results"]:
@@ -1310,6 +1310,186 @@ class TestShipIntegrityGateV21(unittest.TestCase):
             finally:
                 if cache_file.exists():
                     cache_file.unlink()
+
+
+class TestShipIntegrityGateV22(unittest.TestCase):
+    """Tests for v2.2.0: generic <=80-line security ruleset molds, Check 9 hardening & Checks 2/6/7 upgrades."""
+
+    def test_v22_security_ruleset_modules_are_under_80_lines_and_indexed(self) -> None:
+        refs_dir = Path(__file__).resolve().parent.parent / "references"
+        index_file = refs_dir / "security-ruleset.md"
+        rules_dir = refs_dir / "rules"
+        self.assertTrue(index_file.is_file(), "Missing references/security-ruleset.md")
+        self.assertTrue(rules_dir.is_dir(), "Missing references/rules/ directory")
+
+        index_text = index_file.read_text(encoding="utf-8")
+        index_lines = index_text.splitlines()
+        self.assertLessEqual(
+            len(index_lines), 80, f"security-ruleset.md exceeds 80 lines ({len(index_lines)})"
+        )
+
+        expected_modules = {
+            "authentication.md",
+            "perimeter.md",
+            "database.md",
+            "api-storage.md",
+            "runtime-supply-chain.md",
+        }
+        actual_modules = {p.name for p in rules_dir.glob("*.md")}
+        self.assertTrue(expected_modules.issubset(actual_modules))
+
+        for mod in sorted(rules_dir.glob("*.md")):
+            lines = mod.read_text(encoding="utf-8").splitlines()
+            self.assertLessEqual(
+                len(lines), 80, f"{mod.name} exceeds 80 lines ({len(lines)})"
+            )
+            self.assertIn(
+                f"./rules/{mod.name}",
+                index_text,
+                f"{mod.name} is not linked from security-ruleset.md",
+            )
+
+    def test_v22_public_env_secret_prefixes_vite_and_public(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+            (src / "cfg.ts").write_text(
+                "export const a = import.meta.env.VITE_API_KEY;\n"
+                "export const b = process.env.PUBLIC_SERVICE_ROLE;\n",
+                encoding="utf-8",
+            )
+            hits = sig.audit_secrets(root, [])
+            self.assertEqual(len(hits), 2)
+
+    def test_v22_open_redirect_sensitive_exposure_s3_webhook_and_broad_sql_grant(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Open redirect (CWE-601) + sensitive data exposure
+            login = root / "src" / "app" / "api" / "login-cb" / "route.ts"
+            login.parent.mkdir(parents=True)
+            login.write_text(
+                "export async function GET(req: Request) {\n"
+                "  const url = new URL(req.url);\n"
+                "  const callbackUrl = url.searchParams.get('callbackUrl') || '/';\n"
+                "  const user = await prisma.user.findFirst({ select: { id: true, passwordHash: true } });\n"
+                "  return NextResponse.redirect(callbackUrl);\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # 2. Webhook using constant-time HMAC (timingSafeEqual + createHmac) must PASS
+            wh = root / "src" / "app" / "api" / "webhooks" / "billing" / "route.ts"
+            wh.parent.mkdir(parents=True)
+            wh.write_text(
+                "import { createHmac, timingSafeEqual } from 'node:crypto';\n"
+                "export async function POST(req: Request) {\n"
+                "  const sig = req.headers.get('x-signature') || '';\n"
+                "  const expected = createHmac('sha512', process.env.WH_KEY!).update(await req.text()).digest();\n"
+                "  if (!timingSafeEqual(Buffer.from(sig), expected)) return new Response('401', { status: 401 });\n"
+                "  return Response.json({ ok: true });\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # 3. Private S3 streaming route missing traversal guard + private headers
+            s3_route = root / "src" / "app" / "api" / "files" / "[id]" / "route.ts"
+            s3_route.parent.mkdir(parents=True)
+            s3_route.write_text(
+                "export async function GET(req: Request) {\n"
+                "  const cmd = new GetObjectCommand({ Bucket: 'b', Key: req.url });\n"
+                "  return new Response('ok');\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # 4. Supabase migration granting ALL to anon
+            supa = root / "supabase" / "migrations"
+            supa.mkdir(parents=True)
+            (supa / "001_grants.sql").write_text(
+                "CREATE TABLE public.items (id uuid PRIMARY KEY);\n"
+                "ALTER TABLE public.items ENABLE ROW LEVEL SECURITY;\n"
+                "GRANT ALL ON TABLE public.items TO anon;\n",
+                encoding="utf-8",
+            )
+
+            srv_hits = sig.audit_server_security(root)
+            srv_rules = {h["rule"] for h in srv_hits}
+            self.assertIn("open-redirect-unsanitized", srv_rules)
+            self.assertIn("sensitive-data-exposure", srv_rules)
+            self.assertIn("s3-missing-traversal-guard", srv_rules)
+            self.assertIn("s3-private-stream-headers", srv_rules)
+            self.assertNotIn("webhook-missing-verify", srv_rules)
+
+            mig_hits = sig.audit_db_migrations(root)
+            mig_rules = {h["rule"] for h in mig_hits}
+            self.assertIn("supabase-broad-grant", mig_rules)
+            self.assertNotIn("supabase-missing-rls", mig_rules)
+
+    def test_v22_check9_runtime_hardening_headers_pool_waf_and_sarif_sig009(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _init_git_repo(root)
+
+            # Runtime anti-patterns ([R-PAT-04])
+            src = root / "src"
+            src.mkdir()
+            (src / "unsafe.tsx").write_text(
+                "export function Bad({ html }: { html: string }) {\n"
+                "  const x = eval('1 + 1');\n"
+                "  const p = 'C:\\\\Users\\\\alice\\\\secret.txt';\n"
+                "  return <div dangerouslySetInnerHTML={{ __html: html }} />;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            # next.config.ts missing poweredByHeader: false and security headers
+            (root / "next.config.ts").write_text(
+                "export default { reactStrictMode: true };\n", encoding="utf-8"
+            )
+
+            # prisma.ts missing singleton & pool bounds ([R-DB-02])
+            prisma_f = src / "lib" / "prisma.ts"
+            prisma_f.parent.mkdir(parents=True)
+            prisma_f.write_text(
+                "import { Pool } from 'pg';\n"
+                "export const pool = new Pool({ connectionString: process.env.DATABASE_URL });\n",
+                encoding="utf-8",
+            )
+
+            # proxy.ts with WAF logic excluding /api from matcher ([R-SEC-06])
+            (src / "proxy.ts").write_text(
+                "export function proxy(req: Request) {\n"
+                "  if (req.url.includes('/.env')) return new Response('Forbidden', { status: 403 });\n"
+                "}\n"
+                "export const config = { matcher: ['/((?!api|_next/static).*)'] };\n",
+                encoding="utf-8",
+            )
+
+            rep = sig.run_ship_integrity_gate(
+                root, skip_cve=True, output_format="sarif", emit_output=False
+            )
+            hard = rep["checks"]["runtime_hardening"]
+            self.assertEqual(hard["status"], "WARN")
+            hard_rules = {h["rule"] for h in hard["items"]}
+            self.assertIn("runtime-eval-function", hard_rules)
+            self.assertIn("unsanitized-html-injection", hard_rules)
+            self.assertIn("host-path-leak", hard_rules)
+            self.assertIn("next-missing-powered-by-false", hard_rules)
+            self.assertIn("next-missing-security-headers", hard_rules)
+            self.assertIn("prisma-missing-singleton", hard_rules)
+            self.assertIn("prisma-unbounded-pool", hard_rules)
+            self.assertIn("waf-excludes-api-matcher", hard_rules)
+
+            sarif_obj = json.loads(sig.render_report(rep, "sarif"))
+            sig009_results = [
+                r for r in sarif_obj["runs"][0]["results"] if r["ruleId"] == "SIG009"
+            ]
+            self.assertGreaterEqual(len(sig009_results), 8)
 
 
 if __name__ == "__main__":
