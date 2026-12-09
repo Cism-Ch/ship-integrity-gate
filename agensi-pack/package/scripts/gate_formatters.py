@@ -76,6 +76,13 @@ SARIF_RULES: list[dict[str, Any]] = [
             "text": "Undocumented or unvalidated environment variable in src/"
         },
     },
+    {
+        "id": "SIG009",
+        "name": "RuntimeHardening",
+        "shortDescription": {
+            "text": "Runtime anti-pattern, missing HTTP security headers, unbounded DB pool, or WAF gap"
+        },
+    },
 ]
 
 
@@ -101,6 +108,7 @@ def format_report_text(report: dict[str, Any]) -> str:
     srv = checks.get("server_security")
     mig = checks.get("db_migrations")
     env = checks.get("env_sync")
+    hard = checks.get("runtime_hardening")
 
     if report.get("staged"):
         mode_tag = "STAGED"
@@ -213,6 +221,22 @@ def format_report_text(report: dict[str, Any]) -> str:
                 "8. Env Sync        : [OK] All referenced env variables are documented."
             )
 
+    if hard is not None:
+        if hard["status"] == "SKIP":
+            lines.append(f"9. Hardening       : [SKIP] {hard['message']}")
+        elif hard["items"]:
+            lines.append(
+                f"9. Hardening       : [{hard['status']}] {hard['count']} runtime/header/WAF hardening issue(s):"
+            )
+            for item in hard["items"][:10]:
+                lines.append(
+                    f"   - {item['file']}:{item['line']} ({item['rule']}) -> {item['message']}"
+                )
+        else:
+            lines.append(
+                "9. Hardening       : [OK] 0 runtime anti-patterns, header gaps, or WAF/pool issues."
+            )
+
     baseline_info = report.get("baseline")
     if isinstance(baseline_info, dict) and baseline_info.get("active"):
         b_msg = f"Baseline           : {baseline_info['suppressed_count']} finding(s) suppressed"
@@ -242,6 +266,7 @@ def format_report_markdown(report: dict[str, Any]) -> str:
     env = checks.get(
         "env_sync", {"status": "SKIP", "count": 0, "items": [], "message": "Skipped"}
     )
+    hard = checks.get("runtime_hardening", {"status": "SKIP", "count": 0, "items": []})
 
     verdict = "PASS" if report["passed"] else "FAIL"
     if report.get("staged"):
@@ -264,6 +289,7 @@ def format_report_markdown(report: dict[str, Any]) -> str:
         f"| 6. Server Security | `{srv['status']}` | {srv['count']} finding(s) |",
         f"| 7. DB Migrations | `{mig['status']}` | {mig['count']} finding(s) |",
         f"| 8. Env Sync | `{env['status']}` | {env['message'] if env['status'] == 'SKIP' else str(env['count']) + ' finding(s)'} |",
+        f"| 9. Hardening | `{hard['status']}` | {hard['count']} finding(s) |",
     ]
 
     baseline_info = report.get("baseline")
@@ -316,6 +342,12 @@ def format_report_markdown(report: dict[str, Any]) -> str:
         lines.extend(["", "### Environment Variable Sync"])
         for item in env["items"][:10]:
             lines.append(f"- `{item['file']}:{item['line']}` — {item['message']}")
+    if hard["items"]:
+        lines.extend(["", "### Runtime, Headers & Perimeter Hardening"])
+        for item in hard["items"][:10]:
+            lines.append(
+                f"- `{item['file']}:{item['line']}` (`{item['rule']}`) — {item['message']}"
+            )
 
     return "\n".join(lines)
 
@@ -330,6 +362,7 @@ def format_report_github(report: dict[str, Any]) -> str:
     srv = checks.get("server_security", {"status": "OK", "items": []})
     mig = checks.get("db_migrations", {"status": "OK", "items": []})
     env = checks.get("env_sync", {"status": "OK", "items": []})
+    hard = checks.get("runtime_hardening", {"status": "OK", "items": []})
 
     lines: list[str] = []
 
@@ -391,6 +424,12 @@ def format_report_github(report: dict[str, Any]) -> str:
     for item in env["items"]:
         lines.append(
             f"::{env_level} file={item['file']},line={item['line']},title=Env Sync::{_escape_gh_value(item['message'])}"
+        )
+
+    hard_level = "error" if hard["status"] == "FAIL" else "warning"
+    for item in hard["items"]:
+        lines.append(
+            f"::{hard_level} file={item['file']},line={item['line']},title=Runtime Hardening::{_escape_gh_value(item['message'])}"
         )
 
     verdict = "PASS" if report["passed"] else "FAIL"
@@ -562,6 +601,21 @@ def format_report_sarif(report: dict[str, Any]) -> str:
                 _make_sarif_result(
                     "SIG008",
                     env_level,
+                    item["message"],
+                    item["file"],
+                    item.get("line", 1),
+                )
+            )
+
+    # 9. Runtime Hardening (SIG009)
+    hard = checks.get("runtime_hardening")
+    if hard and hard["status"] in ("FAIL", "WARN", "INFO"):
+        hard_level = _status_to_sarif_level(hard["status"])
+        for item in hard["items"]:
+            results.append(
+                _make_sarif_result(
+                    "SIG009",
+                    hard_level,
                     item["message"],
                     item["file"],
                     item.get("line", 1),

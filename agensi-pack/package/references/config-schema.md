@@ -1,6 +1,6 @@
 # Ship Integrity Gate v2 — Configuration & Baseline Reference
 
-## `.shipgate.json` Schema (v2.1.0)
+## `.shipgate.json` Schema (v2.2.0)
 
 Place an optional `.shipgate.json` (strict RFC 8259 JSON — no comments or
 unknown keys) at the root of the target repository, or generate one via
@@ -29,7 +29,8 @@ unknown keys) at the root of the target repository, or generate one via
     "uiLcp": "info",
     "serverSecurity": "warn",
     "dbMigrations": "warn",
-    "envSync": "warn"
+    "envSync": "warn",
+    "runtimeHardening": "warn"
   }
 }
 ```
@@ -58,7 +59,8 @@ unknown keys) at the root of the target repository, or generate one via
   `?`) matched against repository-relative forward-slash paths.
 - **`rules`** (`object`): per-check severity override (`"off"`, `"info"`,
   `"warn"`, or `"fail"`). Allowed keys: `cves`, `secrets`, `publicAssets`,
-  `dbNPlusOne`, `uiLcp`, `serverSecurity`, `dbMigrations`, `envSync`.
+  `dbNPlusOne`, `uiLcp`, `serverSecurity`, `dbMigrations`, `envSync`,
+  `runtimeHardening`.
 
 ## Inline Exclusions (`ship-gate-ignore`)
 

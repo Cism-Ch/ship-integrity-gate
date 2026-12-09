@@ -1,6 +1,6 @@
 ---
 name: ship-integrity-gate
-version: "2.1.0"
+version: "2.2.0"
 description: >-
   Run a standalone, zero-dependency Ship Integrity Gate v2 audit (hybrid OSV.dev
   and package-manager dependency CVEs, redacted secret and tracked/staged .env
@@ -11,22 +11,22 @@ description: >-
   releases.
 ---
 
-# Ship Integrity Gate (v2.1.0)
+# Ship Integrity Gate (v2.2.0)
 
 Standalone, zero-dependency Python 3.10+ pre-release security, database, and
-performance audit covering **8 parallel checks** on any repository.
+performance audit covering **9 parallel checks** on any repository.
 
 ## Bundled Runtime Execution (Important)
 
 Run the bundled Python scripts **exactly as shipped** without retyping,
 shortening, or saving them into the user's project repository:
 
-1. Copy all 8 bundled files under `scripts/` (`ship_integrity_gate.py`,
+1. Copy all 9 bundled files under `scripts/` (`ship_integrity_gate.py`,
    `gate_config.py`, `gate_osv.py`, `gate_checks.py`,
-   `gate_checks_fullstack.py`, `gate_baseline.py`, `gate_formatters.py`,
-   `gate_scaffold.py`) into a temporary directory (for example
-   `<temp>/ship-integrity-gate/`). Keep all 8 files in the same folder so
-   sibling imports resolve cleanly.
+   `gate_checks_fullstack.py`, `gate_checks_hardening.py`, `gate_baseline.py`,
+   `gate_formatters.py`, `gate_scaffold.py`) into a temporary directory (for
+   example `<temp>/ship-integrity-gate/`). Keep all 9 files in the same folder
+   so sibling imports resolve cleanly.
 2. Run the audit against the user's repository using `--cwd`:
    ```bash
    # Full-repo audit (parallel execution)
@@ -90,9 +90,24 @@ shortening, or saving them into the user's project repository:
    missing `ENABLE ROW LEVEL SECURITY`. Honors `-- ship-gate-ignore`.
 8. **Env Sync & Monorepo Workspaces (`envSync` — Warning)** — Cross-checks
    `process.env.*`, `import.meta.env.*`, and typed `env.*` usage against
-   `.env.example`/`.schema` and `env.ts` in strict read-only mode. Checks 3–8
+   `.env.example`/`.schema` and `env.ts` in strict read-only mode. Checks 3–9
    automatically discover monorepo workspaces from `pnpm-workspace.yaml`,
    `package.json` `workspaces`, or `.shipgate.json` `workspaces`.
+9. **Runtime, Headers, Pool & Perimeter Hardening (`runtimeHardening` — Warning)** —
+   Flags `eval()`/`new Function()`, unsanitized `dangerouslySetInnerHTML`,
+   personal host path leaks, missing `next.config.*` HTTP security headers and
+   `poweredByHeader: false`, unbounded ORM pools / missing singletons, and WAF
+   matchers excluding `/api`.
+
+## Modular Security Ruleset (`references/`)
+
+Load only the generic category mold (`<= 80` lines each) relevant to your task
+via `references/security-ruleset.md`:
+- `references/rules/authentication.md`
+- `references/rules/perimeter.md`
+- `references/rules/database.md`
+- `references/rules/api-storage.md`
+- `references/rules/runtime-supply-chain.md`
 
 ## CLI Options
 

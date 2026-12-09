@@ -16,10 +16,11 @@ from pathlib import Path
 
 PACK_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = PACK_ROOT.parent
-CANONICAL_SCRIPTS_DIR = (
-    REPO_ROOT / ".agents" / "skills" / "ship-integrity-gate" / "scripts"
-)
+CANONICAL_SKILL_DIR = REPO_ROOT / ".agents" / "skills" / "ship-integrity-gate"
+CANONICAL_SCRIPTS_DIR = CANONICAL_SKILL_DIR / "scripts"
+CANONICAL_REFS_DIR = CANONICAL_SKILL_DIR / "references"
 PKG_SCRIPTS_DIR = PACK_ROOT / "package" / "scripts"
+PKG_REFS_DIR = PACK_ROOT / "package" / "references"
 VERIFIER_SCRIPT = PACK_ROOT / "verify_agensi_pack.py"
 
 
@@ -55,6 +56,27 @@ def sync_runtime_scripts() -> tuple[list[str], list[str]]:
     return copied, removed
 
 
+def sync_ruleset_references() -> list[str]:
+    """Copies modular security ruleset files (`security-ruleset.md` + `rules/*.md`) as flat UTF-8 files."""
+    copied: list[str] = []
+    targets: list[Path] = []
+    idx_file = CANONICAL_REFS_DIR / "security-ruleset.md"
+    if idx_file.is_file():
+        targets.append(idx_file)
+    rules_dir = CANONICAL_REFS_DIR / "rules"
+    if rules_dir.is_dir():
+        targets.extend(sorted(rules_dir.glob("*.md")))
+
+    for src in targets:
+        rel = src.relative_to(CANONICAL_REFS_DIR)
+        dst = PKG_REFS_DIR / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if not dst.is_file() or dst.read_bytes() != src.read_bytes():
+            shutil.copy2(src, dst)
+            copied.append(rel.as_posix())
+    return copied
+
+
 def main() -> int:
     copied, removed = sync_runtime_scripts()
     if copied:
@@ -63,6 +85,10 @@ def main() -> int:
         print("[SYNC] All runtime scripts are already byte-identical.")
     if removed:
         print(f"[SYNC] Removed {len(removed)} stale script(s): {', '.join(removed)}")
+
+    ref_copied = sync_ruleset_references()
+    if ref_copied:
+        print(f"[SYNC] Updated {len(ref_copied)} ruleset reference(s): {', '.join(ref_copied)}")
 
     res = subprocess.run([sys.executable, str(VERIFIER_SCRIPT)], check=False)
     return res.returncode

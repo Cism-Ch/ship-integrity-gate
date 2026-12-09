@@ -160,9 +160,15 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
     (
         re.compile(
-            r"\bNEXT_PUBLIC_[A-Z0-9_]*(?:SECRET|PRIVATE_KEY|SERVICE_ROLE|API_SECRET)\b"
+            r"\bNEXT_PUBLIC_[A-Z0-9_]*(?:SECRET|PRIVATE_KEY|SERVICE_ROLE|API_SECRET|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SIGNING_KEY|PASSWORD)\b"
         ),
         "Public env var exposing secret name (NEXT_PUBLIC_*)",
+    ),
+    (
+        re.compile(
+            r"\b(?:VITE|PUBLIC)_[A-Z0-9_]*(?:SECRET|PRIVATE_KEY|SERVICE_ROLE|API_SECRET|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SIGNING_KEY|PASSWORD)\b"
+        ),
+        "Public env var exposing secret name (VITE_*/PUBLIC_*)",
     ),
 ]
 

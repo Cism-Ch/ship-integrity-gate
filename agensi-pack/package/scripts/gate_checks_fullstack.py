@@ -65,7 +65,38 @@ WEBHOOK_PATH_GLOBS = [
     compile_posix_glob("**/webhooks/**/route.*"),
 ]
 WEBHOOK_VERIFY_RE = re.compile(
-    r"\b(?:verify|verifySignature|constructEvent|constructEventAsync|Webhook)\s*\("
+    r"\b(?:verify|verifySignature|constructEvent|constructEventAsync|Webhook|timingSafeEqual|createHmac)\s*\("
+)
+
+# Check 6.5 — Anti Open Redirect (CWE-601)
+REDIRECT_PARAM_EXTRACT_RE = re.compile(
+    r"""(?:const|let|var)\s+([A-Za-z0-9_]+)\s*=\s*[^\n;]*\bsearchParams(?:\.get\s*\(\s*['"](?:callbackUrl|returnTo|redirectTo|next)['"]\s*\)|\.(?:callbackUrl|returnTo|redirectTo|next)\b)"""
+)
+REDIRECT_CALL_DIRECT_RE = re.compile(
+    r"""\b(?:NextResponse\.)?redirect\s*\([^\n)]*\bsearchParams(?:\.get\s*\(\s*['"](?:callbackUrl|returnTo|redirectTo|next)['"]\s*\)|\.(?:callbackUrl|returnTo|redirectTo|next)\b)"""
+)
+REDIRECT_SAFE_GUARD_RE = re.compile(
+    r"""(?:\.startsWith\s*\(\s*['"]/['"]\s*\)|\b(?:isSafeRedirect|sanitizeCallbackUrl|sanitizeRedirect|safeRedirect|validateRedirect|validateCallbackUrl)\s*\(|['"]//['"])"""
+)
+
+# Check 6.6 — Sensitive Data Exposure ([R-SEC-02])
+SENSITIVE_SELECT_RE = re.compile(
+    r"\bselect\s*:\s*\{[^}]*\b(passwordHash|password_hash|hashedPassword|privateKey|secretKey)\s*:\s*true\b"
+)
+SENSITIVE_JSON_RESPONSE_RE = re.compile(
+    r"\bNextResponse\.json\s*\([^;\n]*\b(passwordHash|password_hash|hashedPassword|privateKey|secretKey|kycDocumentUrl)\b"
+)
+
+# Check 6.7 — S3 Object Storage Proxy & Private Streaming ([R-API-05])
+S3_COMMAND_RE = re.compile(r"\bnew\s+(PutObjectCommand|GetObjectCommand)\s*\(")
+S3_TRAVERSAL_GUARD_RE = re.compile(
+    r"""(?:\.\.|\\\\|\\0|\b(?:sanitizeKey|validateS3Key|validateObjectKey|isSafeKey|normalizeS3Key)\s*\()"""
+)
+
+# Check 7.3 — Broad SQL Grants to client roles ([R-DB-05])
+BROAD_SQL_GRANT_RE = re.compile(
+    r"\bGRANT\s+(?:ALL(?:\s+PRIVILEGES)?|(?:(?:INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER)\s*,?\s*)+)\s+ON\b[^;]*\bTO\s+(?:[^;]*\b)?(anon|authenticated|PUBLIC)\b",
+    re.IGNORECASE,
 )
 
 DESTRUCTIVE_SQL_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -401,6 +432,110 @@ def audit_server_security(
                         }
                     )
 
+        # 6.5 Anti Open Redirect (CWE-601)
+        if not REDIRECT_SAFE_GUARD_RE.search(cleaned_content):
+            extracted_redirect_vars: dict[str, int] = {}
+            for idx, line in enumerate(cleaned_lines, start=1):
+                prev_raw = raw_lines[idx - 2] if idx >= 2 else ""
+                if IGNORE_MARKER in raw_lines[idx - 1] or IGNORE_MARKER in prev_raw:
+                    continue
+                if REDIRECT_CALL_DIRECT_RE.search(line):
+                    findings.append(
+                        {
+                            "file": rel,
+                            "line": idx,
+                            "rule": "open-redirect-unsanitized",
+                            "message": "Redirect uses searchParams callback/return URL without internal relative-path sanitization (CWE-601).",
+                            "target": f"{rel}:redirect",
+                        }
+                    )
+                    continue
+                m_var = REDIRECT_PARAM_EXTRACT_RE.search(line)
+                if m_var:
+                    extracted_redirect_vars[m_var.group(1)] = idx
+                elif extracted_redirect_vars and "redirect(" in line:
+                    for var_name in list(extracted_redirect_vars):
+                        if re.search(
+                            rf"\b(?:NextResponse\.)?redirect\s*\([^)]*\b{re.escape(var_name)}\b",
+                            line,
+                        ):
+                            findings.append(
+                                {
+                                    "file": rel,
+                                    "line": idx,
+                                    "rule": "open-redirect-unsanitized",
+                                    "message": f"Redirect uses unsanitized '{var_name}' from searchParams; enforce internal '/' path without '//' or '\\' (CWE-601).",
+                                    "target": f"{rel}:{var_name}",
+                                }
+                            )
+                            extracted_redirect_vars.pop(var_name, None)
+
+        # 6.6 Zero Sensitive Data Exposure ([R-SEC-02])
+        for idx, line in enumerate(cleaned_lines, start=1):
+            prev_raw = raw_lines[idx - 2] if idx >= 2 else ""
+            if IGNORE_MARKER in raw_lines[idx - 1] or IGNORE_MARKER in prev_raw:
+                continue
+            m_sel = SENSITIVE_SELECT_RE.search(line)
+            if m_sel:
+                field_name = m_sel.group(1)
+                findings.append(
+                    {
+                        "file": rel,
+                        "line": idx,
+                        "rule": "sensitive-data-exposure",
+                        "message": f"Sensitive field '{field_name}' explicitly selected for query output ([R-SEC-02]).",
+                        "target": field_name,
+                    }
+                )
+            m_json = SENSITIVE_JSON_RESPONSE_RE.search(line)
+            if m_json:
+                field_name = m_json.group(1)
+                findings.append(
+                    {
+                        "file": rel,
+                        "line": idx,
+                        "rule": "sensitive-data-exposure",
+                        "message": f"Sensitive field '{field_name}' referenced directly in NextResponse.json() ([R-SEC-02]).",
+                        "target": field_name,
+                    }
+                )
+
+        # 6.7 Server-Side S3 Proxy & Private Document Streaming ([R-API-05])
+        s3_matches = list(S3_COMMAND_RE.finditer(cleaned_content))
+        if s3_matches:
+            s3_cmd_names = {m.group(1) for m in s3_matches}
+            first_s3_line = cleaned_content[: s3_matches[0].start()].count("\n") + 1
+            prev_raw = raw_lines[first_s3_line - 2] if first_s3_line >= 2 else ""
+            s3_ignored = (
+                IGNORE_MARKER in raw_lines[first_s3_line - 1]
+                or IGNORE_MARKER in prev_raw
+            )
+            if not s3_ignored:
+                if "Key" in cleaned_content and not S3_TRAVERSAL_GUARD_RE.search(
+                    cleaned_content
+                ):
+                    findings.append(
+                        {
+                            "file": rel,
+                            "line": first_s3_line,
+                            "rule": "s3-missing-traversal-guard",
+                            "message": "S3 object command lacks key path-traversal guard (reject '..', '\\', '\\0') ([R-API-05]).",
+                            "target": f"{rel}:s3-key",
+                        }
+                    )
+                if "GetObjectCommand" in s3_cmd_names and API_ROUTE_GLOB.match(rel) is not None:
+                    lower_txt = cleaned_content.lower()
+                    if "no-store" not in lower_txt or "nosniff" not in lower_txt:
+                        findings.append(
+                            {
+                                "file": rel,
+                                "line": first_s3_line,
+                                "rule": "s3-private-stream-headers",
+                                "message": "Private S3 GetObjectCommand route should set 'Cache-Control: private, no-store' and 'X-Content-Type-Options: nosniff' ([R-API-05]).",
+                                "target": f"{rel}:s3-headers",
+                            }
+                        )
+
     return findings
 
 
@@ -604,6 +739,21 @@ def audit_db_migrations(
                 schema, tbl = _normalize_pg_table_name(rls_m.group(1))
                 if schema == "public":
                     rls_enabled_tables.add(tbl)
+
+            # 7.3 Broad SQL Grants to anon / authenticated / PUBLIC ([R-DB-05])
+            if not has_ignore and (diff_files is None or rel in diff_files):
+                grant_m = BROAD_SQL_GRANT_RE.search(stmt)
+                if grant_m:
+                    role_name = grant_m.group(1)
+                    findings.append(
+                        {
+                            "file": rel,
+                            "line": start_line,
+                            "rule": "supabase-broad-grant",
+                            "message": f"Overly broad SQL GRANT to '{role_name}'; revoke write/ALL privileges and grant column-scoped SELECT only ([R-DB-05]).",
+                            "target": f"{rel}:{role_name}",
+                        }
+                    )
 
     for tbl, (origin_rel, origin_line, ignored) in sorted(created_public_tables.items()):
         if ignored or tbl in rls_enabled_tables:

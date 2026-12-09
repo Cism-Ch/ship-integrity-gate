@@ -35,6 +35,7 @@ ALLOWED_RULE_KEYS = {
     "serverSecurity",
     "dbMigrations",
     "envSync",
+    "runtimeHardening",
 }
 ALLOWED_TOP_KEYS = {
     "maxAssetKb",
@@ -55,6 +56,7 @@ DEFAULT_RULES: dict[str, str] = {
     "serverSecurity": "warn",
     "dbMigrations": "warn",
     "envSync": "warn",
+    "runtimeHardening": "warn",
 }
 
 DEFAULT_IGNORED_DIRS = {
