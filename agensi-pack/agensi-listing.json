@@ -1,0 +1,125 @@
+{
+  "name": "Pre-Release Security & Review Integrity Gate",
+  "version": "2.2.0",
+  "pricing_type": "free",
+  "summary": "Audits your codebase before every commit or release across 9 security, database, runtime hardening, and performance checks — zero dependencies.",
+  "features": [
+    "Checks production packages for high/critical CVEs across Node, Python, Rust, and Go with fix hints",
+    "Blocks leaked API keys, passwords, VITE_/PUBLIC_/NEXT_PUBLIC_ secrets, and tracked .env files",
+    "Catches N+1 database/email loops and oversized public/ media across single repos and monorepos",
+    "Audits Server Actions, mutating API routes, webhooks, open redirects, and S3 storage guards",
+    "Flags risky SQL migrations, missing Supabase RLS, broad SQL grants, and missing HTTP headers",
+    "Bundles 5 portable security rule molds and exports terminal, Markdown, JSON, and SARIF reports"
+  ],
+  "audiences": [
+    {
+      "short": "Full-Stack Devs",
+      "niche": "Next.js, Prisma, Drizzle, and Supabase developers",
+      "pitch": "Catches leaked secrets, N+1 loops, unguarded Server Actions, and missing RLS before you push.",
+      "try": "Run the ship integrity gate on my staged changes before I commit"
+    },
+    {
+      "short": "Indie Founders",
+      "niche": "Solo builders shipping SaaS apps quickly with AI",
+      "pitch": "Adds a fast pre-release safety net with zero setup or paid security subscriptions.",
+      "try": "Audit my repository in strict mode before I deploy to production"
+    },
+    {
+      "short": "Tech Leads",
+      "niche": "Engineering leads enforcing PR quality on legacy repos",
+      "pitch": "Blocks new security and performance regressions on touched PR files while baselining old debt.",
+      "try": "Check my branch against origin/main and generate a Markdown PR summary"
+    },
+    {
+      "short": "Security Teams",
+      "niche": "AppSec engineers reviewing pull requests and releases",
+      "pitch": "Produces redacted secret findings and SARIF 2.1.0 reports ready for code scanning dashboards.",
+      "try": "Run a full security and migration audit and output a SARIF report"
+    }
+  ],
+  "description": "Ship Integrity Gate runs **9 deterministic pre-release checks** in parallel using only the Python standard library — no packages to install, no API keys required, and no third-party SaaS account.\n\nWhile compilers and linters catch syntax and type bugs, production incidents usually come from blind spots right before shipping: a newly disclosed CVE in a lockfile, an accidentally staged `.env` file or live Stripe key, a 2 MB PNG in `public/`, a sequential database query inside a `for` loop, an unprotected Server Action or mutating API route, an unsanitized `callbackUrl` open redirect, a webhook missing signature verification, a destructive SQL migration or broad `GRANT`, missing Supabase Row Level Security, or missing HTTP security headers in `next.config.*`.\n\n### What You Get\n- **Zero-exfiltration secret protection**: detects 13+ provider key formats, tracked or staged `.env` files, `NEXT_PUBLIC_*`/`VITE_*`/`PUBLIC_*` secret prefixes, and high-entropy secrets, masking every detected value immediately so raw credentials never appear in reports.\n- **Multi-ecosystem vulnerability checks**: audits production dependencies across Node (`pnpm`, `npm`, `yarn`, `bun`), Python (`uv`, `poetry`, `requirements.txt`), Rust (`Cargo.lock`), and Go (`go.mod`) with fixed-version upgrade hints and a 30-minute local TTL cache (`--no-cache` to bypass).\n- **Full-stack database, server & runtime hardening**: catches N+1 queries across Prisma, Drizzle, Supabase, Mongoose, `fetch`, and Resend; audits Server Actions and mutating API Route Handlers (`POST`/`PUT`/`PATCH`/`DELETE`); verifies webhook HMAC/SDK signatures; guards against Open Redirects (`CWE-601`), sensitive field leaks, and S3 traversal; checks destructive SQL, chronological Supabase RLS, and broad SQL `GRANT`s; verifies `.env.example` / `env.ts` sync; and audits `eval()`/`new Function()`, unsanitized HTML, host path leaks, `next.config.*` security headers, ORM pool bounds, and WAF `/api` matchers.\n- **Monorepo-ready & modular ruleset**: auto-discovers workspaces from `pnpm-workspace.yaml` or `package.json`, ships **5 portable `<= 80`-line security rule molds** under `references/rules/`, and supports `--staged`, `--base origin/main`, and count-aware baselines (`--write-baseline`).",
+  "technical_details": "Built in 100% Python 3.10+ standard library (zero third-party dependencies) across 9 modular scripts executed from a temporary folder against any target repository via --cwd. Uses ThreadPoolExecutor to run the hybrid OSV vulnerability batch API (CVSS v3.0/v3.1 math, fixed-version hints, 30-min TTL temp cache, --no-cache, local PM CLI fallback) concurrently with 8 read-only static analyzers covering secrets (NEXT_PUBLIC_/VITE_/PUBLIC_), assets, N+1 loops, UI LCP, Server Actions, mutating API routes, webhooks (HMAC timingSafeEqual/verify), open redirects (CWE-601), S3 traversal/headers, SQL migrations/RLS/broad grants, env sync, and runtime hardening (eval/Function, unsanitized HTML, host paths, next.config security headers, ORM pool bounds, WAF matcher). Includes 5 portable <=80-line security rule molds under references/rules/. Outputs text, json, markdown, github annotations, or SARIF 2.1.0 (SIG001-SIG009).",
+  "tags": [
+    "security",
+    "code-quality-review",
+    "devops-cloud",
+    "data-databases"
+  ],
+  "keywords": [
+    "security audit",
+    "pre-commit",
+    "cve scanner",
+    "secret scanner",
+    "nextjs",
+    "supabase rls",
+    "prisma n+1",
+    "drizzle",
+    "sarif",
+    "server actions",
+    "database migrations"
+  ],
+  "requirements": [
+    "Python 3.10+",
+    "Git"
+  ],
+  "optional_requirements": [
+    "Node.js / pnpm / yarn / bun"
+  ],
+  "requirement_note": "Works on Linux, macOS, and Windows with Python 3.10+ and Git. Local package managers are optional because the hybrid CVE engine can query the OSV advisory API directly; use --skip-cve for completely offline audits.",
+  "compatibility_note": "Compatible with any AI coding agent that can run local Python commands in a terminal (Antigravity, Claude Code, Cursor, Codex, and Windsurf).",
+  "permissions": {
+    "tools": [
+      "terminal",
+      "file_read",
+      "file_write",
+      "network"
+    ],
+    "file_scopes": [
+      "Target repository files (read-only during audits)",
+      "Temporary directory for running bundled scripts (deleted after run)",
+      ".shipgate.json (optional write only when --init is requested)",
+      ".shipgate-baseline.json (optional write only when --write-baseline is requested)"
+    ],
+    "hosts": [
+      "api.osv.dev"
+    ],
+    "notes": "No API keys are required. Network access is used solely to query the OSV vulnerability API (or the local package manager registry) for production dependency CVEs and can be disabled with --skip-cve. All detected secret values are redacted immediately and never leave your machine."
+  },
+  "use_cases": [
+    "Run a fast pre-commit audit on staged Git changes before committing code",
+    "Review a pull request branch against main for secrets, N+1 loops, unguarded Server Actions, and risky SQL migrations",
+    "Generate a SARIF 2.1.0 report or Markdown summary before closing a sprint or cutting a production release",
+    "Adopt strict security and performance checks on a legacy codebase using count-aware baselines"
+  ],
+  "usage_example": "Ask your agent: \"Run the ship integrity gate on my branch against origin/main in strict mode and help me fix every warning before I open a PR.\"",
+  "sample_input": "Run a pre-release Ship Integrity Gate audit on my Next.js + Supabase repository before merging to main.",
+  "sample_output": "=== [SHIP INTEGRITY GATE v2 | DIFF-ONLY] ===\n1. Dependency CVEs : [OK] OSV audit passed (142 packages in package-lock.json).\n2. Secret Shield   : [FAIL] 1 potential secret(s) detected:\n   - src/lib/payments.ts:9 (Stripe Live/Webhook Secret)\n3. Public Assets   : [WARN] 1 oversized asset(s) (> 500 KB):\n   - public/images/hero-banner.png (1620.0 KB)\n4. DB N+1 Guard    : [WARN] 1 potential awaited DB/IO query inside loop:\n   - src/server/billing.ts:42 -> await prisma.invoice.update({ where: { id: inv.id }, data: ... })\n5. UI LCP Check    : [INFO] 1 modified UI page(s) -> run DevTools/LCP check before final commit:\n   - src/app/pricing/page.tsx\n   - [hint] src/app/pricing/page.tsx:18 (raw-img-tag) -> Raw <img> tag detected; prefer next/image to protect LCP.\n6. Server Security : [WARN] 1 server/webhook security issue(s):\n   - src/app/actions/invoice.ts:14 (server-action-missing-auth) -> Server Action 'deleteInvoice' has no authentication/session guard.\n7. DB Migrations   : [WARN] 1 migration/RLS hazard(s):\n   - supabase/migrations/20261204_init.sql:12 (supabase-missing-rls) -> Supabase public table 'invoices' is created without ENABLE ROW LEVEL SECURITY.\n8. Env Sync        : [OK] All referenced env variables are documented.\n9. Hardening       : [WARN] 1 runtime/header/WAF hardening issue(s):\n   - next.config.ts:1 (next-missing-powered-by-false) -> next.config.ts should set 'poweredByHeader: false' to avoid framework fingerprinting.\n----------------------------------------------------\n[FAIL] Ship Integrity Gate complete.",
+  "known_limitations": "Static analysis uses fast deterministic regex and brace-stack parsing rather than a full TypeScript or SQL AST compiler, so highly dynamic runtime patterns (such as indirect function wrappers or dynamically built SQL strings) may require manual review. Binary bun.lockb files require the local bun CLI for CVE checks.",
+  "faq": [
+    {
+      "question": "Does this skill send my source code or secrets to any external server?",
+      "answer": "No. All 8 static checks run 100% locally on your machine. Only package names and versions from lockfiles are sent to the OSV advisory API during the CVE check (cached locally for 30 minutes, or disabled with --skip-cve). Any secret detected locally is immediately masked before output."
+    },
+    {
+      "question": "Does it support monorepos and Next.js App Router API routes?",
+      "answer": "Yes. Workspaces are auto-discovered from pnpm-workspace.yaml, root package.json workspaces, or .shipgate.json workspaces. Check 6 audits both multi-line Server Actions and mutating API Route Handlers (POST, PUT, PATCH, DELETE), plus webhooks, Open Redirects, and S3 handlers."
+    },
+    {
+      "question": "What does Check 9 (Runtime Hardening) inspect?",
+      "answer": "Check 9 flags eval()/new Function(), unsanitized dangerouslySetInnerHTML, hardcoded personal host paths, missing HTTP security headers or poweredByHeader: false in next.config.*, unbounded ORM connection pools, and WAF matchers excluding /api routes."
+    },
+    {
+      "question": "Can I use it on an existing repository that already has legacy warnings?",
+      "answer": "Yes. Use --base origin/main to audit only files changed in your pull request, or run --write-baseline to snapshot existing non-secret warnings so only new regressions fail the gate. Secrets and CVEs can never be suppressed by a baseline."
+    },
+    {
+      "question": "Which languages, ORMs, and security rules are supported?",
+      "answer": "Dependency CVEs support Node.js (pnpm, npm, yarn, bun), Python (uv, poetry, requirements.txt), Rust (Cargo.lock), and Go (go.mod). Full-stack checks cover Prisma, Drizzle, Supabase, Mongoose, Next.js App Router, Server Actions, API routes, webhooks, S3, and SQL migrations, backed by 5 portable security rule molds under references/rules/."
+    },
+    {
+      "question": "Can inline comments disable secret detection?",
+      "answer": "No. Inline ship-gate-ignore comments are intentionally ignored by Secret Shield, CVE checks, client-to-server boundary leaks, and webhook signature checks so critical security rules cannot be silently bypassed."
+    }
+  ],
+  "support_method": "coulibaly.ismael.ch.0@gmail.com"
+}
