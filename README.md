@@ -6,7 +6,7 @@
 [![Agensi Marketplace](https://img.shields.io/badge/Agensi-Free%20Skill-0ea5e9.svg)](https://agensi.io/skills/pre-release-security-review-integrity-gate)
 [![SARIF 2.1.0](https://img.shields.io/badge/SARIF-2.1.0-informational.svg)](#example-5-sarif-210--github-code-scanning-actionyml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Created by Ismael Chonfoungo Coulibaly](https://img.shields.io/badge/author-Ismael%20Chonfoungo%20Coulibaly-orange.svg)](#author)
+[![Created by Cism-Ch](https://img.shields.io/badge/author-Cism--Ch-orange.svg)](#author)
 
 > **The zero-dependency deterministic safety net your AI coding agent and CI run before every commit, pull request, or production release** — catching the security, database, runtime hardening, and performance blind spots that `tsc --noEmit` and linters never inspect.
 
@@ -449,7 +449,7 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [S
 
 ## Author
 
-Created and maintained by **Ismael Chonfoungo Coulibaly** ([coulibaly.ismael.ch.0@gmail.com](mailto:coulibaly.ismael.ch.0@gmail.com)).
+Created and maintained by **Cism-Ch** ([coulibaly.ismael.ch.0@gmail.com](mailto:coulibaly.ismael.ch.0@gmail.com)).
 
 ---
 

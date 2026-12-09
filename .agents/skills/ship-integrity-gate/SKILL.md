@@ -114,4 +114,4 @@ For `.shipgate.json` v2 schema, baseline rules, and GitHub Action usage, read
 
 ## Author
 
-Created by **Ismael Chonfoungo Coulibaly** — Licensed under the MIT License.
+Created by **Cism-Ch** — Licensed under the MIT License.

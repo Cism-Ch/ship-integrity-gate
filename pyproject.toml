@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [
-  { name = "Ismael Chonfoungo Coulibaly", email = "coulibaly.ismael.ch.0@gmail.com" },
+  { name = "Cism-Ch", email = "coulibaly.ismael.ch.0@gmail.com" },
 ]
 keywords = ["security", "cve", "osv", "secrets", "sarif", "nextjs", "prisma", "supabase", "agent-skill"]
 classifiers = [
