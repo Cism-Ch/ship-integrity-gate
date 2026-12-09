@@ -239,6 +239,69 @@ def redact_secret_sample(
     return sanitized[:60]
 
 
+def _join_ws_subdir(ws_root: str, subdir: str) -> str:
+    """Joins a workspace root prefix ('', 'apps/web') with a subdir ('src', 'public')."""
+    if not ws_root:
+        return subdir
+    return f"{ws_root}/{subdir}" if subdir else ws_root
+
+
+def strip_multiline_block_comments(lines: list[str]) -> list[str]:
+    """
+    Replaces /* ... */ block comments (single-line and multi-line) with spaces
+    while respecting JS/TS string literals and preserving exact 1-to-1 line numbers.
+    """
+    result: list[str] = []
+    in_block = False
+    for line in lines:
+        out: list[str] = []
+        in_quote: str | None = None
+        escape = False
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if in_block:
+                if ch == "*" and i + 1 < n and line[i + 1] == "/":
+                    in_block = False
+                    out.append("  ")
+                    i += 2
+                else:
+                    out.append(" ")
+                    i += 1
+                continue
+
+            if in_quote:
+                out.append(ch)
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == in_quote:
+                    in_quote = None
+                i += 1
+                continue
+
+            if ch == "/" and i + 1 < n and line[i + 1] == "/":
+                out.append(line[i:])
+                break
+            if ch == "/" and i + 1 < n and line[i + 1] == "*":
+                in_block = True
+                out.append("  ")
+                i += 2
+                continue
+            if ch in ('"', "'", "`"):
+                in_quote = ch
+                out.append(ch)
+                i += 1
+                continue
+
+            out.append(ch)
+            i += 1
+        result.append("".join(out))
+    return result
+
+
 def _strip_code_strings_and_comments(line: str) -> str:
     """
     Removes string literals and trailing // comments so braces inside strings
@@ -442,11 +505,20 @@ def _run_non_node_pm_fallback(root_dir: Path) -> list[tuple[str, str]]:
     return results
 
 
+def _format_osv_vuln_summary(vulns: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for v in vulns[:3]:
+        fix_str = f" -> >={v['fixed']}" if v.get("fixed") else ""
+        parts.append(f"{v['package']}@{v['version']}{fix_str} ({v['id']})")
+    return ", ".join(parts)
+
+
 def run_dependency_cve_audit(
     root_dir: Path,
     skip_cve: bool = False,
     *,
     cve_engine: str = "pm",
+    use_cache: bool = True,
     detail_out: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     """
@@ -507,16 +579,14 @@ def run_dependency_cve_audit(
                 )
             return ("SKIP", "No supported lockfile detected for OSV.dev audit.")
         try:
-            vulns = query_osv_vulnerabilities(deps)
+            vulns = query_osv_vulnerabilities(deps, use_cache=use_cache)
         except OsvNetworkError as exc:
             return ("WARN", f"OSV.dev audit skipped ({exc}).")
         if detail_out is not None:
             detail_out["lockfile"] = lockfiles[0]
             detail_out["items"] = vulns
         if vulns:
-            sample_ids = ", ".join(
-                f"{v['package']}@{v['version']} ({v['id']})" for v in vulns[:3]
-            )
+            sample_ids = _format_osv_vuln_summary(vulns)
             return (
                 "FAIL",
                 f"OSV.dev reported {len(vulns)} high/critical CVE(s): {sample_ids}",
@@ -558,12 +628,10 @@ def run_dependency_cve_audit(
 
     if lockfiles:
         try:
-            vulns = query_osv_vulnerabilities(deps)
+            vulns = query_osv_vulnerabilities(deps, use_cache=use_cache)
             if vulns:
                 collected_items.extend(vulns)
-                sample_ids = ", ".join(
-                    f"{v['package']}@{v['version']} ({v['id']})" for v in vulns[:3]
-                )
+                sample_ids = _format_osv_vuln_summary(vulns)
                 statuses_msgs.append(
                     (
                         "FAIL",
@@ -665,7 +733,14 @@ def audit_secrets(
             or fname.startswith("test_")
         )
 
-        for idx, line in enumerate(content.splitlines(), start=1):
+        raw_lines = content.splitlines()
+        cleaned_lines = (
+            strip_multiline_block_comments(raw_lines)
+            if Path(rel).suffix.lower() in CODE_EXTENSIONS
+            else raw_lines
+        )
+
+        for idx, line in enumerate(cleaned_lines, start=1):
             stripped = line.strip()
             if not stripped or stripped.startswith("//") or stripped.startswith("#"):
                 continue
@@ -723,23 +798,29 @@ def audit_heavy_public_assets(
     diff_files: set[str] | None = None,
     *,
     reader: RepoReader | None = None,
+    workspace_roots: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Detects oversized media/image assets (> max_asset_kb) inside public/."""
+    """Detects oversized media/image assets (> max_asset_kb) inside public/ across all workspace roots."""
     if max_asset_kb < 1:
         raise ValueError("max_asset_kb must be >= 1")
 
     active_reader = reader or RepoReader(root_dir, staged=False)
     patterns = ignore_patterns or []
+    roots = workspace_roots if workspace_roots is not None else [""]
     max_bytes = max_asset_kb * 1024
     heavy: list[dict[str, Any]] = []
 
-    candidates = active_reader.list_files(
-        "public",
-        allowed_extensions=PUBLIC_ASSET_EXTENSIONS,
-        ignore_patterns=patterns,
-        diff_files=diff_files,
-    )
-    for rel in candidates:
+    candidates_set: set[str] = set()
+    for ws in roots:
+        candidates_set.update(
+            active_reader.list_files(
+                _join_ws_subdir(ws, "public"),
+                allowed_extensions=PUBLIC_ASSET_EXTENSIONS,
+                ignore_patterns=patterns,
+                diff_files=diff_files,
+            )
+        )
+    for rel in sorted(candidates_set):
         sz = active_reader.file_size(rel)
         if sz is not None and sz > max_bytes:
             heavy.append({"file": rel, "size_kb": round(sz / 1024, 1)})
@@ -753,23 +834,29 @@ def audit_n_plus_one_queries(
     diff_files: set[str] | None = None,
     *,
     reader: RepoReader | None = None,
+    workspace_roots: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """
     Stack-based brace-aware static scan for awaited DB & network I/O queries inside
-    sequential loops in src/. Reports ALL hits in a loop, supports nested loops of
-    any length, and honors `// ship-gate-ignore` on the query line or preceding line.
+    sequential loops in src/ (across repo root and monorepo workspaces). Strips
+    multi-line /* ... */ comments, reports ALL hits per loop, and honors `// ship-gate-ignore`.
     """
     active_reader = reader or RepoReader(root_dir, staged=False)
     patterns = ignore_patterns or []
-    candidates = active_reader.list_files(
-        "src",
-        allowed_extensions=CODE_EXTENSIONS,
-        ignore_patterns=patterns,
-        diff_files=diff_files,
-    )
+    roots = workspace_roots if workspace_roots is not None else [""]
+    candidates_set: set[str] = set()
+    for ws in roots:
+        candidates_set.update(
+            active_reader.list_files(
+                _join_ws_subdir(ws, "src"),
+                allowed_extensions=CODE_EXTENSIONS,
+                ignore_patterns=patterns,
+                diff_files=diff_files,
+            )
+        )
 
     findings: list[dict[str, Any]] = []
-    for rel_file in candidates:
+    for rel_file in sorted(candidates_set):
         content = active_reader.read_text(rel_file)
         if not content:
             continue
@@ -778,19 +865,22 @@ def audit_n_plus_one_queries(
         ):
             continue
 
-        lines = content.splitlines()
+        raw_lines = content.splitlines()
+        uncommented_lines = strip_multiline_block_comments(raw_lines)
         total_depth = 0
         # Each entry stores the brace depth right before a loop body opened
         loop_stack: list[int] = []
         pending_loop_open = False
 
-        for idx, line in enumerate(lines, start=1):
+        for idx, (raw_line, line) in enumerate(
+            zip(raw_lines, uncommented_lines), start=1
+        ):
             stripped = line.strip()
             if not stripped or stripped.startswith("//") or stripped.startswith("*"):
                 continue
 
-            prev_line = lines[idx - 2] if idx >= 2 else ""
-            has_ignore = (IGNORE_MARKER in line) or (IGNORE_MARKER in prev_line)
+            prev_raw = raw_lines[idx - 2] if idx >= 2 else ""
+            has_ignore = (IGNORE_MARKER in raw_line) or (IGNORE_MARKER in prev_raw)
             clean_code = _strip_code_strings_and_comments(line)
             opens = clean_code.count("{")
             closes = clean_code.count("}")
@@ -839,12 +929,20 @@ def audit_n_plus_one_queries(
     return findings
 
 
-def is_ui_page_file(rel_path: str) -> bool:
-    """Matches Next.js App Router page files under src/app/ or root app/."""
+def is_ui_page_file(
+    rel_path: str, workspace_roots: list[str] | None = None
+) -> bool:
+    """Matches Next.js App Router page files under src/app/ or app/ (root & monorepo workspaces)."""
     normalized = rel_path.replace("\\", "/")
-    return (
-        normalized.startswith("src/app/") or normalized.startswith("app/")
-    ) and normalized.endswith(("page.tsx", "page.jsx"))
+    if not normalized.endswith(("page.tsx", "page.jsx")):
+        return False
+    roots = workspace_roots if workspace_roots is not None else [""]
+    for ws in roots:
+        src_prefix = f"{ws}/src/app/" if ws else "src/app/"
+        app_prefix = f"{ws}/app/" if ws else "app/"
+        if normalized.startswith((src_prefix, app_prefix)):
+            return True
+    return False
 
 
 def audit_ui_lcp_pages(
@@ -852,6 +950,7 @@ def audit_ui_lcp_pages(
     ignore_patterns: list[re.Pattern[str]],
     *,
     reader: RepoReader,
+    workspace_roots: list[str] | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """
     Identifies modified UI page routes and statically inspects them for obvious
@@ -860,7 +959,8 @@ def audit_ui_lcp_pages(
     ui_pages = [
         f
         for f in changed_files
-        if is_ui_page_file(f) and not any(pat.match(f) is not None for pat in ignore_patterns)
+        if is_ui_page_file(f, workspace_roots)
+        and not any(pat.match(f) is not None for pat in ignore_patterns)
     ]
     hints: list[dict[str, Any]] = []
 

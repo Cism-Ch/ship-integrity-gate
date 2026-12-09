@@ -1,6 +1,6 @@
 ---
 name: ship-integrity-gate
-version: "2.0.0"
+version: "2.1.0"
 description: >-
   Run a standalone, zero-dependency Ship Integrity Gate v2 audit (hybrid OSV.dev
   and package-manager dependency CVEs, redacted secret and tracked/staged .env
@@ -11,7 +11,7 @@ description: >-
   releases.
 ---
 
-# Ship Integrity Gate (v2.0.0)
+# Ship Integrity Gate (v2.1.0)
 
 Standalone, zero-dependency Python 3.10+ pre-release security, database, and
 performance audit covering **8 parallel checks** on any repository.
@@ -47,12 +47,14 @@ shortening, or saving them into the user's project repository:
 
 ## What It Checks
 
-1. **Dependency CVEs (`cves` — Blocking)** — Hybrid OSV.dev batch API
+1. **Dependency CVEs (`cves` — Blocking)** — Hybrid OSV batch API
    (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `uv.lock`,
    `poetry.lock`, `requirements.txt`, `Cargo.lock`, `go.mod`) with pure-Python
-   CVSS v3.0/v3.1 scoring + prod-only local package manager fallback (`pnpm`,
-   `bun`, `yarn` Classic/Berry, `npm`, `pip-audit`, `cargo audit`). Always runs
-   full-repo even under `--diff-only` or `--staged`.
+   CVSS v3.0/v3.1 scoring, fixed-version remediation hints (`-> >=X.Y.Z`),
+   30-minute local TTL temp cache (`--no-cache` to bypass), and prod-only local
+   package manager fallback (`pnpm`, `bun`, `yarn` Classic/Berry, `npm`,
+   `pip-audit`, `cargo audit`). Always runs full-repo even under `--diff-only`
+   or `--staged`.
 2. **Secret & `.env` Shield (`secrets` — Blocking)** — Detects tracked or staged
    `.env*` files (excluding `.env.example`, `.env.sample`, `.env.template`,
    `.env.schema`), 13 credential patterns (PEM/SSH private keys, Stripe live and
@@ -73,19 +75,24 @@ shortening, or saving them into the user's project repository:
 5. **UI LCP Check (`uiLcp` — Advisory)** — Lists modified
    `src/app/**/page.{tsx,jsx}` and `app/**/page.{tsx,jsx}` files and flags
    static LCP anti-patterns (raw `<img>` tags and `force-dynamic` exports).
-6. **Server & Webhook Security (`serverSecurity` — Warning)** — Detects
-   `"use client"` imports of server-only modules, audits each exported
-   `"use server"` function individually for both authentication and input schema
-   validation, and flags webhook routes missing cryptographic signature
-   verification.
-7. **DB Migrations & Supabase RLS Shield (`dbMigrations` — Warning)** — Flags
-   destructive or table-locking SQL (`DROP TABLE`, `DROP COLUMN`, `TRUNCATE`,
-   `ADD COLUMN ... NOT NULL` without `DEFAULT`) and resolves
-   `supabase/migrations/*.sql` chronologically to catch `public` tables missing
-   `ENABLE ROW LEVEL SECURITY`. Honors `-- ship-gate-ignore`.
-8. **Env Sync (`envSync` — Warning)** — Cross-checks `process.env.*`,
-   `import.meta.env.*`, and typed `env.*` usage in `src/` against
-   `.env.example`/`.schema` and `src/env.ts` in strict read-only mode.
+6. **Server, API Route & Webhook Security (`serverSecurity` — Warning)** —
+   Detects `"use client"` imports of server-only modules, audits each exported
+   `"use server"` function (including multi-line TypeScript signatures) and
+   mutating API Route Handlers (`POST`/`PUT`/`PATCH`/`DELETE` in
+   `**/api/**/route.{ts,js}`, skipping webhooks, `/api/auth/`, and `/api/health`)
+   individually for authentication and input schema validation, and flags
+   webhook routes missing cryptographic signature verification.
+7. **DB Migrations & Supabase RLS Shield (`dbMigrations` — Warning)** — Parses
+   complete `;`-terminated SQL statements (stripping `--` and `/* ... */`
+   comments) to flag destructive or table-locking SQL (`DROP TABLE`,
+   `DROP COLUMN`, `TRUNCATE`, `ADD COLUMN ... NOT NULL` without `DEFAULT`) and
+   resolves `supabase/migrations/*.sql` chronologically to catch `public` tables
+   missing `ENABLE ROW LEVEL SECURITY`. Honors `-- ship-gate-ignore`.
+8. **Env Sync & Monorepo Workspaces (`envSync` — Warning)** — Cross-checks
+   `process.env.*`, `import.meta.env.*`, and typed `env.*` usage against
+   `.env.example`/`.schema` and `env.ts` in strict read-only mode. Checks 3–8
+   automatically discover monorepo workspaces from `pnpm-workspace.yaml`,
+   `package.json` `workspaces`, or `.shipgate.json` `workspaces`.
 
 ## CLI Options
 
@@ -95,7 +102,8 @@ shortening, or saving them into the user's project repository:
 | `--config <path>` | Custom `.shipgate.json` path (auto-loaded from `--cwd` root). |
 | `--diff-only` / `--base <ref>` | Filter Checks 2–8 to changed workspace / PR files (CVEs stay full-repo). |
 | `--staged` | Scan exclusively staged Git index blobs (`git cat-file --batch`). |
-| `--cve-engine {auto,osv,pm}` | Select hybrid (`auto`), `osv` (OSV.dev API), or `pm` (local CLI). |
+| `--cve-engine {auto,osv,pm}` | Select hybrid (`auto`), `osv` (OSV API), or `pm` (local CLI). |
+| `--no-cache` | Bypass the 30-minute local OSV response cache and fetch fresh advisories. |
 | `--max-asset-kb <int>` | Override `public/` asset size threshold (`>= 1`, default: `500`). |
 | `--baseline <path>` / `--write-baseline` | Suppress or record legacy non-secret/non-CVE findings with count quotas. |
 | `--init [--force]` | Generate a strict, stack-tailored `.shipgate.json` in the target repo. |

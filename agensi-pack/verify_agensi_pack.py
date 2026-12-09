@@ -73,16 +73,38 @@ def _collect_text_fields_for_url_check(listing: dict[str, Any]) -> list[tuple[st
 def validate_agensi_pack() -> list[str]:
     errors: list[str] = []
 
-    # 1. Package files, limits & UTF-8 text check
+    # 1. Read listing version first so SKILL.md and runtime GATE_VERSION stay aligned
+    if not LISTING_FILE.is_file():
+        errors.append("Missing agensi-listing.json")
+        return errors
+
+    listing = json.loads(LISTING_FILE.read_text(encoding="utf-8"))
+    expected_version = str(listing.get("version", "")).strip()
+    if not re.match(r"^\d+\.\d+\.\d+$", expected_version):
+        errors.append(f"listing.version must be semver X.Y.Z (got {expected_version!r})")
+
+    # 2. Package files, limits & UTF-8 text check
     skill_md = PKG_DIR / "SKILL.md"
     if not skill_md.is_file():
         errors.append("Missing required package/SKILL.md")
     else:
         sm_txt = skill_md.read_text(encoding="utf-8")
-        if not sm_txt.startswith("---\n") or 'version: "2.0.0"' not in sm_txt:
-            errors.append('package/SKILL.md must declare YAML frontmatter with version: "2.0.0"')
+        expected_fm = f'version: "{expected_version}"'
+        if not sm_txt.startswith("---\n") or expected_fm not in sm_txt:
+            errors.append(
+                f"package/SKILL.md must declare YAML frontmatter with {expected_fm}"
+            )
         if URL_RE.search(sm_txt):
             errors.append("package/SKILL.md contains external http(s):// link(s)")
+
+    # Verify runtime GATE_VERSION matches listing.version
+    main_script = PKG_DIR / "scripts" / "ship_integrity_gate.py"
+    if main_script.is_file():
+        ms_txt = main_script.read_text(encoding="utf-8")
+        if f'GATE_VERSION = "{expected_version}"' not in ms_txt:
+            errors.append(
+                f'package/scripts/ship_integrity_gate.py must declare GATE_VERSION = "{expected_version}"'
+            )
 
     pkg_files = sorted(p for p in PKG_DIR.rglob("*") if p.is_file())
     if len(pkg_files) > 100:
@@ -114,11 +136,6 @@ def validate_agensi_pack() -> list[str]:
             errors.append(f"Script out of sync with canonical skill: {ps.name}")
 
     # 3. Validate agensi-listing.json against Agensi submit_skill constraints
-    if not LISTING_FILE.is_file():
-        errors.append("Missing agensi-listing.json")
-        return errors
-
-    listing = json.loads(LISTING_FILE.read_text(encoding="utf-8"))
     name = str(listing.get("name", ""))
     if not name or len(name) > 60:
         errors.append(f"listing.name must be 1..60 chars (got {len(name)})")
